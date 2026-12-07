@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from custom_components.ha_auto_updater import coordinator as coord_mod
+from custom_components.ha_auto_updater import notifications as notifications_mod
 from custom_components.ha_auto_updater.const import (
     CONF_ACTIONABLE_NOTIFICATIONS,
     CONF_AUTO_RESTART,
@@ -30,7 +31,8 @@ def _make_coord(options=None):
     hass = MagicMock()
     hass.config.config_dir = "."
     hass.config.safe_mode = False
-    hass.config.path.side_effect = lambda name: name
+    # Real HA's Config.path takes *args; the entity registry calls it with two.
+    hass.config.path.side_effect = lambda *parts: "/".join(parts)
     hass.services.async_call = AsyncMock()
     hass.async_add_executor_job = AsyncMock()
     hass.async_create_task.side_effect = lambda coro: coro.close()
@@ -101,7 +103,7 @@ class TestReleaseCooldown(unittest.TestCase):
         coord, hass = _make_coord({CONF_MIN_RELEASE_AGE_DAYS: 3})
         a = _entity("update.a", title="A", installed_version="1.0", latest_version="1.1")
         hass.states.async_all.return_value = [a]
-        coord._get_update_source = MagicMock(return_value="Add-on")
+        coord._get_update_source = MagicMock(return_value="App")
         coord._track_versions()
 
         available, skipped = coord._classify_updates()
@@ -119,7 +121,7 @@ class TestReleaseCooldown(unittest.TestCase):
         coord, hass = _make_coord()
         a = _entity("update.a", installed_version="1.0", latest_version="1.1")
         hass.states.async_all.return_value = [a]
-        coord._get_update_source = MagicMock(return_value="Add-on")
+        coord._get_update_source = MagicMock(return_value="App")
         coord._track_versions()
         self.assertEqual(coord._classify_updates()[0], [a])
 
@@ -128,7 +130,7 @@ class TestReleaseCooldown(unittest.TestCase):
         a = _entity("update.a", title="A", installed_version="1.0", latest_version="1.1")
         hass.states.async_all.return_value = [a]
         hass.states.get.return_value = a
-        coord._get_update_source = MagicMock(return_value="Add-on")
+        coord._get_update_source = MagicMock(return_value="App")
 
         asyncio.run(coord._async_scan_pending(None))
 
@@ -138,7 +140,7 @@ class TestReleaseCooldown(unittest.TestCase):
 
     def test_seen_versions_survive_reload(self):
         coord, _ = _make_coord()
-        coord._read_json_file = AsyncMock(return_value={
+        coord._seen_store.load = AsyncMock(return_value={
             "update.a": {"version": "1.1", "first_seen": "2026-09-01T00:00:00+00:00"},
             "garbage": "not a dict",
         })
@@ -165,7 +167,7 @@ class TestBlockingEntities(unittest.TestCase):
         hass.states.get.side_effect = lambda eid: {
             "update.addon_ssh": upd, "input_boolean.guests": guests,
         }.get(eid)
-        coord._get_update_source = MagicMock(return_value="Add-on")
+        coord._get_update_source = MagicMock(return_value="App")
         _quiet(coord)
         asyncio.run(coord._async_run_updates_inner(manual=manual))
         return coord, hass
@@ -245,7 +247,7 @@ class TestNotificationActions(unittest.TestCase):
         upd = _entity("update.addon_ssh", title="SSH", installed_version="1.0", latest_version="1.1")
         hass.states.async_all.return_value = [upd]
         hass.states.get.return_value = upd
-        coord._get_update_source = MagicMock(return_value="Add-on")
+        coord._get_update_source = MagicMock(return_value="App")
         _quiet(coord)
         coord._save_snooze = AsyncMock()
         coord._async_scan_pending = AsyncMock()
@@ -310,16 +312,18 @@ class TestDryRun(unittest.TestCase):
             [core, hacs, addon, excluded],
             {
                 "update.home_assistant_core": "HA System", "update.hacs_thing": "HACS",
-                "update.addon_ssh": "Add-on", "update.excluded": "Add-on",
+                "update.addon_ssh": "App", "update.excluded": "App",
             },
             {"input_boolean.guests": _state("on", friendly_name="Guests")},
         )
 
         report = asyncio.run(coord.async_dry_run())
 
+        # System update last; the rest in entity-id order, so the cap and the
+        # preview don't depend on the order the state machine happens to list.
         self.assertEqual(
             [w["entity_id"] for w in report["would_install"]],
-            ["update.hacs_thing", "update.addon_ssh", "update.home_assistant_core"],
+            ["update.addon_ssh", "update.hacs_thing", "update.home_assistant_core"],
         )
         by_id = {w["entity_id"]: w for w in report["would_install"]}
         self.assertTrue(by_id["update.hacs_thing"]["needs_restart"])
@@ -337,7 +341,7 @@ class TestDryRun(unittest.TestCase):
         core = _entity("update.home_assistant_core", title="Core", installed_version="2026.8.0", latest_version="2026.9.0")
         os_ = _entity("update.home_assistant_operating_system", title="OS", installed_version="16.0", latest_version="16.1")
         sources = {
-            "update.addon_ssh": "Add-on", "update.home_assistant_core": "HA System",
+            "update.addon_ssh": "App", "update.home_assistant_core": "HA System",
             "update.home_assistant_operating_system": "HA System",
         }
 
@@ -373,7 +377,7 @@ class TestDryRun(unittest.TestCase):
             "pre_update_delay_minutes": 5,
             "restart_after": True,
         }
-        with patch.object(coord_mod, "async_create") as create:
+        with patch.object(notifications_mod, "async_create") as create:
             coord.send_dry_run_notification(report)
         message = create.call_args.args[1]
         for text in ("Would install (1)", "A (1.0 → 1.1) [HACS]", "B — too new", "Guests is on.", "backup is taken first"):
@@ -440,7 +444,7 @@ class TestRepairsIssues(unittest.TestCase):
 
     def test_backup_failure_streak_persists(self):
         coord, _ = _make_coord()
-        coord._read_json_file = AsyncMock(return_value={"backups": [], "consecutive_failures": 3})
+        coord._backup_store.load = AsyncMock(return_value={"backups": [], "consecutive_failures": 3})
         asyncio.run(coord._load_backup_state())
         self.assertEqual(coord._backup_failure_streak, 3)
 

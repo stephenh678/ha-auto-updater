@@ -2,14 +2,14 @@
 
 A custom Home Assistant integration that automatically installs available updates on a schedule, with notifications, backup protection, pre-flight safety guards, auto-quarantine, event bus hooks, and full dashboard control.
 
-> **Version:** 1.5.0 | **Requires:** Home Assistant 2024.11 or newer
+> **Version:** 1.5.2 | **Requires:** Home Assistant 2024.11 or newer
 
 ---
 
 ## Features
 
 - **Scheduled updates** — runs automatically at a configurable time each day; run time is editable directly from the device page
-- **Granular category switches** — toggle auto-updates independently for Add-ons, HACS integrations, device firmware (any update entity with `device_class: firmware` — Shelly, Tasmota, WLED, Zigbee2MQTT, ESPHome, Z-Wave JS, Matter, UniFi, …), and HA Core/OS/Supervisor
+- **Granular category switches** — toggle auto-updates independently for Apps, HACS / Marketplace integrations, device firmware (any update entity with `device_class: firmware` — Shelly, Tasmota, WLED, Zigbee2MQTT, ESPHome, Z-Wave JS, Matter, UniFi, …), and HA Core/OS/Supervisor
 - **Pre-flight disk space guard** — checks available storage (`min_disk_space_gb`) before backups or installs and aborts safely with a notification if free space is low
 - **Safe Mode guard** — automatically skips update runs if Home Assistant is running in Safe Mode
 - **Auto-Quarantine** — automatically snoozes components failing 3 consecutive runs for 7 days to prevent repeated installation loops
@@ -21,13 +21,13 @@ A custom Home Assistant integration that automatically installs available update
 - **Major version protection** — skips major version bumps by default (calendar-versioned packages like HA Core/OS/Supervisor are handled correctly and are never filtered)
 - **Beta/RC skipping** — optionally skips pre-release versions
 - **Per-update snooze** — temporarily skip a specific update for a set number of days via service call
-- **Auto restart** — optionally restarts HA after installing HACS updates, which only load on restart (add-on, firmware and system updates never trigger it)
+- **Auto restart** — optionally restarts HA after installing HACS / Marketplace updates, which only load on restart (app, firmware and system updates never trigger it)
 - **Interrupted-run recovery** — a run cut short by a Core/OS restart is written to history on startup and the remaining updates run in a follow-up pass
 - **Release cooldown** — hold back each new version until it has been available a set number of days
 - **Blocking entities** — skip automatic runs while guest, vacation or party mode (or any on/off entity) is on
 - **Preview next run** — a button and a `dry_run` service that show what would install and why anything is skipped
 - **Notification buttons** — Install now, Skip this run or Snooze from the pre-update notification on your phone
-- **Health check after update** — after an add-on or device update, checks the other entities on that device came back and warns you if not
+- **Health check after update** — after an app or device update, checks the other entities on that device came back and warns you if not
 - **Skip a version** — leave one bad release alone with `skip_version`; the next version installs as normal
 - **Quiet hours** — no automatic runs between two times you choose, even across midnight
 - **Repairs integration** — quarantined updates and repeatedly failing backups appear under Settings → System → Repairs
@@ -76,6 +76,7 @@ All options can be changed anytime via **Settings → Devices & Services → HA 
 | Minimum free disk space | `1.5` GB | Runs abort if host free storage drops below this threshold. |
 | Include major versions | Off | Install updates that bump major version numbers. (Core/OS calendar versions are never filtered). |
 | Skip beta/RC | On | Skip pre-release versions. |
+| Floating versions | Always skipped | Updates from or to `latest`, `dev`, `beta` or `stable` never install automatically, whatever the two settings above say. Use *Install now* or the update dialog to do it on purpose. Home Assistant 2026.11 started reporting these, so they now appear in previews as `floating_version`. |
 | Backup keep days | `7` | Days to retain pre-update backups when auto-purge is enabled. |
 | Notify service | _(none)_ | Optional `domain.service` to forward notifications to (e.g. `notify.mobile_app_my_phone`). |
 | Max updates per run | `0` | Cap on updates per run (`0` = unlimited). |
@@ -93,15 +94,15 @@ All options can be changed anytime via **Settings → Devices & Services → HA 
 | Entity ID | Description |
 |-----------|-------------|
 | `switch.ha_auto_updater_auto_updater` | Master on/off — enables or disables scheduled updates |
-| `switch.ha_auto_updater_auto_update_add_ons` | Include Home Assistant Add-ons in auto-updates |
-| `switch.ha_auto_updater_auto_update_hacs_integrations` | Include HACS custom components in auto-updates |
+| `switch.ha_auto_updater_auto_update_apps` | Include Home Assistant Apps (formerly Add-ons) in auto-updates. Installs made before 1.5.2 keep the id `switch.ha_auto_updater_auto_update_add_ons`; Home Assistant never renames an existing entity id |
+| `switch.ha_auto_updater_auto_update_hacs_integrations` | Include HACS / Marketplace custom components in auto-updates. One switch covers both: HA 2026.11 moved HACS into core as the Marketplace |
 | `switch.ha_auto_updater_auto_update_device_firmware` | Include device firmware (`device_class: firmware` update entities — Shelly, Tasmota, WLED, Zigbee2MQTT, ESPHome, Z-Wave JS, Matter, UniFi, …) in auto-updates |
 | `switch.ha_auto_updater_auto_update_core_os` | Include Home Assistant Core, OS, and Supervisor in auto-updates |
 | `switch.ha_auto_updater_auto_quarantine_failing_updates` | Auto-snooze entities failing 3 consecutive runs for 7 days |
-| `switch.ha_auto_updater_health_check_after_update` | Check the add-on or device recovered after each update (on by default) |
+| `switch.ha_auto_updater_health_check_after_update` | Check the app or device recovered after each update (on by default) |
 | `switch.ha_auto_updater_backup_before_updating` | Create a full backup before installing updates |
 | `switch.ha_auto_updater_auto_purge_old_backups` | Auto-delete pre-update backups created past retention period |
-| `switch.ha_auto_updater_restart_after_updates` | Restart HA after installing HACS updates (add-on, firmware and Core/OS/Supervisor updates never trigger a restart) |
+| `switch.ha_auto_updater_restart_after_updates` | Restart HA after installing HACS / Marketplace updates (app, firmware and Core/OS/Supervisor updates never trigger a restart) |
 | `switch.ha_auto_updater_skip_beta_rc_versions` | Skip beta and release-candidate versions |
 | `switch.ha_auto_updater_debug_logging` | Enable verbose debug logging |
 | `switch.ha_auto_updater_notify_on_success` | Send notification when updates succeed |
@@ -115,7 +116,7 @@ All options can be changed anytime via **Settings → Devices & Services → HA 
 | Entity ID | Description |
 |-----------|-------------|
 | `sensor.ha_auto_updater_auto_updater_pending_updates` | Count of available updates. Attributes: `updates`, `release_notes`, `snoozed`, `cooling_down`. |
-| `sensor.ha_auto_updater_auto_updater_failed_updates` | Number of updates that failed on the last run |
+| `sensor.ha_auto_updater_auto_updater_failed_updates` | Number of updates that failed on the last run. The `failed` attribute lists each one with its `title`, `entity_id` and the `error` that caused it. |
 | `sensor.ha_auto_updater_auto_updater_last_run` | Timestamp of the last run |
 | `sensor.ha_auto_updater_auto_updater_next_run` | Timestamp of the next scheduled run |
 | `sensor.ha_auto_updater_auto_updater_last_run_count` | Number of updates installed on last run |
@@ -145,7 +146,7 @@ Auto Updater fires custom events on `hass.bus` throughout the update run lifecyc
 | `ha_auto_updater_start` | `available_count`, `titles` | Fired when an update run starts |
 | `ha_auto_updater_backup_start` | `{}` | Fired when backup process begins |
 | `ha_auto_updater_backup_complete` | `success` (`True`/`False`) | Fired when backup finishes |
-| `ha_auto_updater_item_complete` | `entity_id`, `title`, `success`, `pending_verification`, `from`, `to` | Fired after each individual item finishes installing. `pending_verification` is `True` for a Core/OS/Supervisor install that was triggered but whose result is confirmed on a later scan. |
+| `ha_auto_updater_item_complete` | `entity_id`, `title`, `success`, `pending_verification`, `from`, `to`, `error` | Fired after each individual item finishes installing. `pending_verification` is `True` for a Core/OS/Supervisor install that was triggered but whose result is confirmed on a later scan. `error` carries the reason when the install failed, and is `None` otherwise. |
 | `ha_auto_updater_finished` | `total_updated`, `total_failed`, `total_pending_verification`, `total_deferred`, `duration_seconds` | Fired when update run completes |
 
 ### Event Bus Automation Example
@@ -212,7 +213,7 @@ Call `ha_auto_updater.skip_version` for an update entity to leave the version it
 
 ### Health check after update
 
-After an add-on or device update installs, Auto Updater waits 30 seconds, then looks at the other entities on the same device. If one that was working before is now unavailable, or an add-on's *Running* sensor went from on to off, and it has not recovered after about three more minutes, you get a notification (and a phone push if a notify service is set) saying which entity failed. The update still counts as installed. Turn the check off with the **Health Check After Update** switch.
+After an app or device update installs, Auto Updater waits 30 seconds, then looks at the other entities on the same device. If one that was working before is now unavailable, or an app's *Running* sensor went from on to off, and it has not recovered after about three more minutes, you get a notification (and a phone push if a notify service is set) saying which entity failed. The update still counts as installed. Turn the check off with the **Health Check After Update** switch.
 
 Not checked: Core, OS and Supervisor updates (they restart HA), updates that need an HA restart to take effect, and devices with no other entities.
 
@@ -250,7 +251,7 @@ Two problems are raised under **Settings → System → Repairs**:
 
 ## System Updates, Interrupted Runs & Verification
 
-Core, OS and Supervisor updates restart Home Assistant (or the host) part-way through installing, so they are handled differently from add-ons, HACS and firmware:
+Core, OS and Supervisor updates restart Home Assistant (or the host) part-way through installing, so they are handled differently from apps, HACS and firmware:
 
 - **Recognised by the entity registry.** Core, OS and Supervisor update entities are identified by their registry unique ID, so they are handled correctly whether their entity IDs end in `_update` (current HA), predate that naming, or were renamed.
 - **Installed last, one per run.** System updates are sorted to the end of the queue. As soon as one is triggered, the remaining updates are **deferred** and a follow-up pass runs automatically about 10 minutes later (or 10 minutes after HA comes back up). The follow-up pass skips the backup and the pre-update notice, since both already happened.
@@ -262,7 +263,7 @@ History entries record both titles (for display) and entity ids (`updated_entiti
 
 ### Backups on Home Assistant 2025.1 and newer
 
-On HA 2025.1+ the pre-update backup goes through the backup manager rather than the `backup.create` service. That lets the integration name the backup (`pre_update_YYYYMMDD_HHMM`), learn its id, and delete it later when **Auto-purge old backups** is on. On HA OS / Supervised the backup includes all add-ons; on Container it covers Home Assistant and its database. The backup is stored on the local backup agent only (`hassio.local` on HA OS / Supervised, never your network storage locations or cloud). If another backup (for example your automatic backup) is running, Auto Updater waits for it to finish first. Older HA versions fall back to `backup.create` / `hassio.backup_full` as before.
+On HA 2025.1+ the pre-update backup goes through the backup manager rather than the `backup.create` service. That lets the integration name the backup (`pre_update_YYYYMMDD_HHMM`), learn its id, and delete it later when **Auto-purge old backups** is on. On HA OS / Supervised the backup includes all apps (add-ons); on Container it covers Home Assistant and its database. The backup is stored on the local backup agent only (`hassio.local` on HA OS / Supervised, never your network storage locations or cloud). If another backup (for example your automatic backup) is running, Auto Updater waits for it to finish first. Older HA versions fall back to `backup.create` / `hassio.backup_full` as before.
 
 ---
 
@@ -272,8 +273,11 @@ On HA 2025.1+ the pre-update backup goes through the backup manager rather than 
 |---------|-------|-----|
 | Run aborted with storage warning | Free disk space below `min_disk_space_gb` | Free up disk space or lower threshold in Configure |
 | Run aborted with Safe Mode warning | Home Assistant is running in Safe Mode | Resolve safe mode issues and restart HA |
-| Add-on or HACS update skipped | Category switch is OFF | Turn ON `switch.ha_auto_updater_auto_update_add_ons` or `switch.ha_auto_updater_auto_update_hacs_integrations` |
+| App, HACS or Marketplace update skipped | Category switch is OFF | Turn ON `switch.ha_auto_updater_auto_update_apps` (`..._auto_update_add_ons` on older installs) or `switch.ha_auto_updater_auto_update_hacs_integrations` |
+| Marketplace updates fail, or Repairs shows "Accept the Marketplace notice" | HA 2026.11 requires someone to accept the Marketplace risk notice before anything installs, and automations run without a user | Open **Settings → Marketplace** and select *I understand the risks and agree*. One acceptance by any user is enough |
 | Failing update snoozed automatically | Auto-Quarantine triggered after 3 failures | Check update error; call `ha_auto_updater.clear_snooze` when resolved |
+| Failure notification names an entity id instead of the integration | Before 1.5.1, updates without a `title` attribute (HACS and most firmware) fell back to the raw entity id | Fixed in 1.5.1 — the entity's friendly name is used instead |
+| Failure notification only said "Check logs for details" | Before 1.5.1, the install error was logged but never kept | Fixed in 1.5.1 — the reason now appears in the notification, history, the Failed updates sensor and the `item_complete` event |
 | Status shows `Interrupted` | HA restarted mid-run (usually a Core/OS update) | Nothing to do — the partial run was reconstructed and a follow-up pass is scheduled |
 | Status shows `Aborted (Backup Timeout)` | The pre-update backup took longer than 30 minutes and may still be running | The run is skipped even without strict backup mode, so nothing installs mid-backup. Updates retry on the next run. |
 | Zigbee firmware never installs | Before 1.3.1, hex firmware versions such as `0x1b000045` were mistaken for betas | Fixed in 1.3.1 |
@@ -325,6 +329,8 @@ custom_components/ha_auto_updater/
 ├── number.py            # Number entities (release cooldown)
 ├── repairs.py           # Repairs fix flows
 ├── button.py            # Button entities
+├── util.py              # Shared helpers (entity naming, error text)
+├── storage.py           # Atomic JSON state files
 ├── services.yaml        # Service definitions
 ├── strings.json         # UI strings
 ├── icons.json           # MDI icon declarations for HA device page

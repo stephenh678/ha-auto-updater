@@ -251,7 +251,7 @@ class FailedUpdatesSensor(_BaseAutoUpdaterSensor):
     def extra_state_attributes(self) -> dict:
         return {
             "failed": [
-                {"title": u["title"], "entity_id": u["entity_id"]}
+                {"title": u["title"], "entity_id": u["entity_id"], "error": u.get("error")}
                 for u in self._coordinator.failed_updates
             ]
         }

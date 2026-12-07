@@ -58,12 +58,13 @@ from .const import (
     DOMAIN,
     FREQUENCY_OPTIONS,
 )
+from .util import entity_title
 
 
 def _update_entity_map(hass) -> dict:
     """Update entities offered for exclusion, labelled with their title when they have one."""
     return {
-        e.entity_id: e.attributes.get("title") or e.entity_id
+        e.entity_id: entity_title(e)
         for e in hass.states.async_all("update")
     }
 

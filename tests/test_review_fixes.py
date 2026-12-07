@@ -8,12 +8,15 @@ from custom_components.ha_auto_updater import (
     async_unload_entry,
 )
 from custom_components.ha_auto_updater import coordinator as coord_mod
+from custom_components.ha_auto_updater import runner as runner_mod
+from custom_components.ha_auto_updater.const import NO_UPDATES_NOTE
 from custom_components.ha_auto_updater.config_flow import _build_schema, _update_entity_map
 from custom_components.ha_auto_updater.const import (
     CONF_BACKUP_BEFORE_UPDATE,
     CONF_EXCLUDED_ENTITIES,
     CONF_NOTIFY_SERVICE,
     CONF_PRE_NOTIFY_DELAY,
+    CONF_WEEKLY_DIGEST,
     DATA_COORDINATOR,
     DOMAIN,
 )
@@ -121,7 +124,7 @@ class TestRunFixes(unittest.TestCase):
         coord._save_run_state = AsyncMock()
         coord._append_and_save_history = AsyncMock()
         coord._async_scan_pending = AsyncMock()
-        coord._install_with_retry = AsyncMock(return_value="pending")
+        coord._install_with_retry = AsyncMock(return_value=("pending", None))
         asyncio.run(coord.async_install_single("update.home_assistant_core"))
         first = coord._save_run_state.await_args_list[0].args[0]
         self.assertEqual(first["current"]["entity_id"], "update.home_assistant_core")
@@ -137,7 +140,7 @@ class TestRunFixes(unittest.TestCase):
         coord._save_run_state = AsyncMock()
         coord._append_and_save_history = AsyncMock()
         coord._async_scan_pending = AsyncMock()
-        coord._install_with_retry = AsyncMock(return_value="success")
+        coord._install_with_retry = AsyncMock(return_value=("success", None))
         asyncio.run(coord.async_install_single("update.some_addon"))
         coord._save_run_state.assert_not_awaited()
 
@@ -153,21 +156,23 @@ class TestInstallRetry(unittest.TestCase):
             _state("off", in_progress=False, installed_version="1.1"),  # finished
         ]
         hass.states.get.side_effect = states
-        with patch.object(coord_mod, "SYSTEM_UPDATE_POLL_SECONDS", 0):
-            outcome = asyncio.run(
+        with patch.object(runner_mod, "SYSTEM_UPDATE_POLL_SECONDS", 0):
+            outcome, error = asyncio.run(
                 coord._install_with_retry("update.addon", "Add-on", "1.1", False, 0)
             )
         self.assertEqual(outcome, "success")
+        self.assertIsNone(error)
         self.assertEqual(hass.services.async_call.await_count, 1)
 
     def test_retry_still_happens_when_nothing_is_running(self):
         coord, hass = _make_coord()
         hass.services.async_call = AsyncMock(side_effect=RuntimeError("rejected"))
         hass.states.get.return_value = _state("on", in_progress=False, installed_version="1.0")
-        outcome = asyncio.run(
+        outcome, error = asyncio.run(
             coord._install_with_retry("update.addon", "Add-on", "1.1", False, 0)
         )
         self.assertEqual(outcome, "failed")
+        self.assertEqual(error, "rejected")
         self.assertEqual(hass.services.async_call.await_count, 2)
 
 
@@ -290,7 +295,7 @@ class TestNoUpdateHistory(unittest.TestCase):
 
     def _entry(self, ts):
         return {"timestamp": ts, "updated": [], "failed": [], "total_updated": 0,
-                "total_failed": 0, "duration_seconds": 0, "note": coord_mod.NO_UPDATES_NOTE}
+                "total_failed": 0, "duration_seconds": 0, "note": NO_UPDATES_NOTE}
 
     def test_consecutive_empty_runs_share_one_entry(self):
         coord, _ = _make_coord()
@@ -566,3 +571,44 @@ class TestHealthCheck(unittest.TestCase):
         )
         self.assertIn("binary_sensor.ssh_running", coord._send_status_notification.call_args.args[1])
         coord._send_push_notification.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# Digest state
+# ---------------------------------------------------------------------------
+
+class TestDigestState(unittest.TestCase):
+    """A stored digest timestamp with no offset used to take the whole scan down."""
+
+    NAIVE = "2026-01-01T02:00:00"
+
+    def _coord_with_stored_digest(self, options=None):
+        coord, hass = _make_coord(options)
+        coord._digest_store.load = AsyncMock(return_value={"last_digest_sent": self.NAIVE})
+        coord._digest_store.save = AsyncMock()
+        return coord, hass
+
+    def test_naive_stored_timestamp_is_normalised_on_load(self):
+        coord, _ = self._coord_with_stored_digest()
+        asyncio.run(coord._load_digest_state())
+        self.assertIsNotNone(coord._last_digest_sent)
+        self.assertIsNotNone(coord._last_digest_sent.tzinfo)
+
+    def test_scan_survives_a_naive_stored_timestamp(self):
+        coord, hass = self._coord_with_stored_digest({CONF_WEEKLY_DIGEST: True})
+        hass.states.async_all.return_value = []
+        coord._async_weekly_digest = AsyncMock()
+        asyncio.run(coord._load_digest_state())
+
+        # Without the tzinfo guard this raised TypeError: can't subtract
+        # offset-naive and offset-aware datetimes — out of _async_scan_pending,
+        # and so out of async_setup, failing the whole integration load.
+        asyncio.run(coord._async_scan_pending(None))
+
+        coord._async_weekly_digest.assert_awaited_once()
+
+    def test_missing_timestamp_leaves_the_clock_unset(self):
+        coord, _ = _make_coord()
+        coord._digest_store.load = AsyncMock(return_value={})
+        asyncio.run(coord._load_digest_state())
+        self.assertIsNone(coord._last_digest_sent)

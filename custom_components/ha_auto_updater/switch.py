@@ -245,7 +245,7 @@ class BackupCleanupSwitch(_FeatureSwitch):
 
 
 class AutoRestartSwitch(_FeatureSwitch):
-    """Restart HA after updates that require it (HACS / custom integrations)."""
+    """Restart HA after updates that require it (HACS / Marketplace integrations)."""
 
     _conf_key = CONF_AUTO_RESTART
     _default = DEFAULT_AUTO_RESTART
@@ -260,8 +260,8 @@ class AutoRestartSwitch(_FeatureSwitch):
                 self.hass,
                 "ha_auto_updater_auto_restart",
                 "🔄 Auto Restart Enabled",
-                "HA will **automatically restart** after installing HACS updates, which only "
-                "take effect after a restart. Add-on, firmware and Core/OS updates never trigger it. "
+                "HA will **automatically restart** after installing HACS / Marketplace updates, which only "
+                "take effect after a restart. App, firmware and Core/OS updates never trigger it. "
                 "Make sure nothing time-sensitive is running when updates are scheduled.",
             )
         else:
@@ -359,25 +359,32 @@ class NotifyOnNewUpdatesSwitch(_FeatureSwitch):
 
 
 class UpdateAddonsSwitch(_FeatureSwitch):
-    """Include Home Assistant Add-ons in automatic updates."""
+    """Include Home Assistant Apps (formerly Add-ons) in automatic updates."""
 
     _conf_key = CONF_UPDATE_ADDONS
     _default = DEFAULT_UPDATE_ADDONS
     _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(self, coordinator: AutoUpdaterCoordinator, entry: ConfigEntry) -> None:
-        super().__init__(coordinator, entry, "Auto-Update Add-ons", "update_addons_switch", "mdi:puzzle-edit")
+        super().__init__(coordinator, entry, "Auto-Update Apps", "update_addons_switch", "mdi:puzzle-edit")
 
 
 class UpdateHacsSwitch(_FeatureSwitch):
-    """Include HACS custom integrations and components in automatic updates."""
+    """Include HACS / Marketplace custom integrations in automatic updates.
+
+    HA 2026.11 moved HACS into core as the Marketplace. One switch governs
+    both, so a user who turned these off stays turned off across the change.
+    """
 
     _conf_key = CONF_UPDATE_HACS
     _default = DEFAULT_UPDATE_HACS
     _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(self, coordinator: AutoUpdaterCoordinator, entry: ConfigEntry) -> None:
-        super().__init__(coordinator, entry, "Auto-Update HACS Integrations", "update_hacs_switch", "mdi:package-variant-closed")
+        super().__init__(
+            coordinator, entry, "Auto-Update HACS / Marketplace",
+            "update_hacs_switch", "mdi:package-variant-closed",
+        )
 
 
 class UpdateFirmwareSwitch(_FeatureSwitch):
@@ -431,7 +438,7 @@ class ActionableNotificationsSwitch(_FeatureSwitch):
 
 
 class HealthCheckSwitch(_FeatureSwitch):
-    """After an install, check the add-on or device came back and warn if it did not."""
+    """After an install, check the app or device came back and warn if it did not."""
 
     _conf_key = CONF_HEALTH_CHECK
     _default = DEFAULT_HEALTH_CHECK

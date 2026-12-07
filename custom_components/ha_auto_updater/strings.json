@@ -113,6 +113,10 @@
     "backup_failing": {
       "title": "Pre-update backups are failing",
       "description": "The backup Auto Updater takes before installing updates has failed {count} times in a row, so updates may be installing without a backup.\n\nCheck **Settings → System → Backups** and the logs, and free up disk space if needed. To stop installs until backups work, turn on the *Abort on Backup Failure* switch. This issue clears after the next successful backup."
+    },
+    "marketplace_warning_not_accepted": {
+      "title": "Accept the Marketplace notice to allow automatic updates",
+      "description": "Auto Updater could not install a Marketplace (HACS) update because nobody has accepted the Marketplace risk notice on this system.\n\nHome Assistant 2026.11 requires someone to accept it once before anything can be installed or updated — including by automations, which run without a user.\n\nOpen **Settings → Marketplace**, read the notice and select *I understand the risks and agree*. The next run will install normally. This issue clears after the next successful update."
     }
   }
 }

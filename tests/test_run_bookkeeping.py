@@ -5,6 +5,9 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from custom_components.ha_auto_updater import coordinator as coord_mod
+from custom_components.ha_auto_updater import classify as classify_mod
+from custom_components.ha_auto_updater import runner as runner_mod
+from custom_components.ha_auto_updater import verify as verify_mod
 from custom_components.ha_auto_updater.coordinator import AutoUpdaterCoordinator
 from custom_components.ha_auto_updater.const import (
     CONF_BACKUP_BEFORE_UPDATE,
@@ -17,7 +20,8 @@ def _make_coord(options=None):
     hass = MagicMock()
     hass.config.config_dir = "."
     hass.config.safe_mode = False
-    hass.config.path.side_effect = lambda name: name
+    # Real HA's Config.path takes *args; the entity registry calls it with two.
+    hass.config.path.side_effect = lambda *parts: "/".join(parts)
     hass.services.async_call = AsyncMock()
     hass.async_add_executor_job = AsyncMock()
     hass.async_create_task.side_effect = lambda coro: coro.close()
@@ -90,14 +94,17 @@ class TestEntityKeyedFailures(unittest.TestCase):
     def test_load_history_restores_failed_entity_ids(self):
         coord, hass = _make_coord()
         recent = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
-        coord._read_json_file = AsyncMock(return_value=[{
+        coord._history_store.load = AsyncMock(return_value=[{
             "timestamp": recent,
             "updated": [], "failed": ["B"],
             "failed_entities": [{"entity_id": "update.b", "title": "B"}],
             "total_updated": 0, "total_failed": 1, "duration_seconds": 1,
         }])
         asyncio.run(coord._load_history())
-        self.assertEqual(coord.failed_updates, [{"title": "B", "entity_id": "update.b"}])
+        self.assertEqual(
+            coord.failed_updates,
+            [{"title": "B", "entity_id": "update.b", "error": None}],
+        )
 
 
 class TestDeviceInfo(unittest.TestCase):
@@ -129,7 +136,7 @@ class TestFirmwareDetection(unittest.TestCase):
         reg_entry.platform = platform
         registry.async_get.return_value = reg_entry
         hass.states.get.return_value = _state("on", device_class=device_class)
-        with patch.object(coord_mod.er, "async_get", return_value=registry):
+        with patch.object(classify_mod.er, "async_get", return_value=registry):
             return coord._get_update_source("update.some_device")
 
     def test_device_class_firmware_wins_for_unknown_platform(self):
@@ -141,7 +148,7 @@ class TestFirmwareDetection(unittest.TestCase):
         self.assertEqual(self._source_for("zwave_js", None), "Firmware")
 
     def test_other_platforms(self):
-        self.assertEqual(self._source_for("hassio", "firmware"), "Add-on")
+        self.assertEqual(self._source_for("hassio", "firmware"), "App")
         self.assertEqual(self._source_for("hacs", None), "HACS")
         self.assertEqual(self._source_for("some_cloud_thing", None), "Custom")
 
@@ -154,7 +161,7 @@ class TestSystemUpdateVerification(unittest.TestCase):
             _state("on", installed_version="2026.8.0", latest_version="2026.9.0"),
             _state("on", installed_version="2026.9.0", latest_version="2026.9.0"),
         ]
-        with patch.object(coord_mod, "SYSTEM_UPDATE_POLL_SECONDS", 0):
+        with patch.object(runner_mod, "SYSTEM_UPDATE_POLL_SECONDS", 0):
             outcome = asyncio.run(coord._watch_system_update("update.home_assistant_core", "2026.9.0"))
         self.assertEqual(outcome, "success")
 
@@ -167,8 +174,8 @@ class TestSystemUpdateVerification(unittest.TestCase):
     def test_watch_returns_pending_on_timeout(self):
         coord, hass = _make_coord()
         hass.states.get.return_value = _state("on", installed_version="1", latest_version="2", in_progress=False)
-        with patch.object(coord_mod, "SYSTEM_UPDATE_POLL_SECONDS", 0), \
-             patch.object(coord_mod, "SYSTEM_UPDATE_WATCH_SECONDS", 0):
+        with patch.object(runner_mod, "SYSTEM_UPDATE_POLL_SECONDS", 0), \
+             patch.object(runner_mod, "SYSTEM_UPDATE_WATCH_SECONDS", 0):
             outcome = asyncio.run(coord._watch_system_update("update.home_assistant_core", "2"))
         self.assertEqual(outcome, "pending")
 
@@ -247,7 +254,10 @@ class TestInterruptedRun(unittest.TestCase):
         # The item that was mid-install is verified later, not guessed
         self.assertEqual(coord._pending_verification[0]["entity_id"], "update.c")
         self.assertEqual(coord.last_run_status, "Interrupted")
-        self.assertEqual(coord.failed_updates, [{"title": "B", "entity_id": "update.b"}])
+        self.assertEqual(
+            coord.failed_updates,
+            [{"title": "B", "entity_id": "update.b", "error": None}],
+        )
         coord._handle_failures.assert_awaited_once()
         coord._save_run_state.assert_awaited_with(None)
         # Never-attempted items are queued for the follow-up pass
@@ -276,7 +286,7 @@ class TestInterruptedRun(unittest.TestCase):
     def test_reconcile_resumes_persisted_deferred_without_marker(self):
         """A completed run that deferred items, then HA restarted: the queue survives."""
         coord, _ = _make_coord()
-        coord._read_json_file = AsyncMock(return_value={
+        coord._run_store.load = AsyncMock(return_value={
             "run": None,
             "pending_verification": [],
             "deferred": [{"entity_id": "update.home_assistant_operating_system", "title": "OS"}],
@@ -299,7 +309,7 @@ class TestInterruptedRun(unittest.TestCase):
 
         coord.async_run_updates = AsyncMock()
         deferred = [{"entity_id": "update.d", "title": "D"}]
-        with patch.object(coord_mod, "async_call_later", side_effect=_fake_call_later):
+        with patch.object(verify_mod, "async_call_later", side_effect=_fake_call_later):
             # Disabled at schedule time: nothing is armed at all
             coord._schedule_resume_run(deferred)
             self.assertNotIn("action", captured)
@@ -329,7 +339,7 @@ class TestInterruptedRun(unittest.TestCase):
     def test_load_run_state_merges_pending_verification(self):
         coord, _ = _make_coord()
         coord._pending_verification = [{"entity_id": "update.x"}]
-        coord._read_json_file = AsyncMock(return_value={
+        coord._run_store.load = AsyncMock(return_value={
             "run": None,
             "pending_verification": [{"entity_id": "update.x"}, {"entity_id": "update.y"}],
         })
@@ -410,7 +420,10 @@ class TestRunLoopSystemUpdates(unittest.TestCase):
         coord._handle_failures.assert_awaited_once()
         failed = coord._handle_failures.call_args.args[0]
         self.assertEqual(failed[0]["entity_id"], "update.addon_broken")
-        self.assertEqual(coord.failed_updates, [{"title": "Broken", "entity_id": "update.addon_broken"}])
+        self.assertEqual(
+            coord.failed_updates,
+            [{"title": "Broken", "entity_id": "update.addon_broken", "error": "boom"}],
+        )
         self.assertEqual(coord.last_run_status, "All failed")
 
 
@@ -459,7 +472,7 @@ class TestSystemUpdateDetection(unittest.TestCase):
             "home_assistant_supervisor_version_latest",
         ):
             coord, _ = _make_coord()
-            with patch.object(coord_mod.er, "async_get", return_value=self._registry("hassio", uid)):
+            with patch.object(classify_mod.er, "async_get", return_value=self._registry("hassio", uid)):
                 self.assertTrue(coord._is_system_update("update.my_renamed_entity"), uid)
                 self.assertEqual(coord._get_update_source("update.my_renamed_entity"), "HA System")
 
@@ -470,7 +483,7 @@ class TestSystemUpdateDetection(unittest.TestCase):
             (None, None),
         ):
             coord, _ = _make_coord()
-            with patch.object(coord_mod.er, "async_get", return_value=self._registry(platform, uid)):
+            with patch.object(classify_mod.er, "async_get", return_value=self._registry(platform, uid)):
                 self.assertFalse(coord._is_system_update("update.something"), (platform, uid))
 
 
@@ -479,14 +492,14 @@ class TestRestartDecision(unittest.TestCase):
     def test_only_hacs_updates_need_restart(self):
         coord, _ = _make_coord()
         for source, expected in (
-            ("HACS", True), ("Add-on", False), ("Firmware", False), ("HA System", False), ("Custom", False),
+            ("HACS", True), ("App", False), ("Firmware", False), ("HA System", False), ("Custom", False),
         ):
             coord._get_update_source = MagicMock(return_value=source)
             self.assertEqual(coord._needs_restart("update.x", {}), expected, source)
 
     def test_explicit_attribute_wins(self):
         coord, _ = _make_coord()
-        coord._get_update_source = MagicMock(return_value="Add-on")
+        coord._get_update_source = MagicMock(return_value="App")
         self.assertTrue(coord._needs_restart("update.x", {"restart_required": True}))
         coord._get_update_source = MagicMock(return_value="HACS")
         self.assertFalse(coord._needs_restart("update.x", {"restart_required": False}))
@@ -516,7 +529,7 @@ class TestRestartDecision(unittest.TestCase):
 
     def test_run_does_not_restart_after_firmware_or_addon_update(self):
         self.assertEqual(self._run_single_update("Firmware"), [])
-        self.assertEqual(self._run_single_update("Add-on"), [])
+        self.assertEqual(self._run_single_update("App"), [])
 
     def test_run_restarts_after_hacs_update(self):
         self.assertEqual(len(self._run_single_update("HACS")), 1)

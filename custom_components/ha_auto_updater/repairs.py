@@ -20,6 +20,10 @@ class ClearQuarantineRepairFlow(RepairsFlow):
     async def async_step_confirm(self, user_input: dict | None = None):
         if user_input is not None:
             entity_id = self._data.get("entity_id", "")
+            if not entity_id:
+                # async_clear_snooze(None/"") clears every snooze; this flow is
+                # only ever about the one update the issue names.
+                return self.async_create_entry(data={})
             for entry_data in (self.hass.data.get(DOMAIN) or {}).values():
                 coordinator = entry_data.get(DATA_COORDINATOR) if isinstance(entry_data, dict) else None
                 if coordinator is not None:

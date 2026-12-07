@@ -80,9 +80,17 @@ class RunTimeSelectEntity(SelectEntity):
         return self._coordinator.device_info
 
     @property
-    def current_option(self) -> str:
+    def current_option(self) -> str | None:
         time_str = self._coordinator.options.get(CONF_TIME_OF_DAY, DEFAULT_TIME_OF_DAY)
-        return _24h_to_label(time_str)
+        label = _24h_to_label(time_str)
+        if label in _HOUR_OPTIONS:
+            return label
+        # The Configure dialog's time picker accepts any minute, but this
+        # dropdown only lists whole hours. Report the hour it falls in rather
+        # than an option Home Assistant would reject, which leaves the entity
+        # with no state at all.
+        hour_label = _24h_to_label("{}:00".format(str(time_str).split(":")[0]))
+        return hour_label if hour_label in _HOUR_OPTIONS else None
 
     async def async_select_option(self, option: str) -> None:
         """Save the selected time and reschedule the next run immediately."""

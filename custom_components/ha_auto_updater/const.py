@@ -213,10 +213,10 @@ SERVICE_DRY_RUN = "dry_run"
 # When each pending version was first seen, for the release cooldown
 SEEN_STATE_FILE = "ha_auto_updater_seen.json"
 
-# Health check after an install: is the add-on / device still working?
+# Health check after an install: is the app / device still working?
 CONF_HEALTH_CHECK = "health_check"
 DEFAULT_HEALTH_CHECK = True
-HEALTH_SETTLE_SECONDS = 30      # let the add-on or device restart before looking
+HEALTH_SETTLE_SECONDS = 30      # let the app or device restart before looking
 HEALTH_CHECK_SECONDS = 180      # keep looking this long before calling it unhealthy
 HEALTH_POLL_SECONDS = 10
 
@@ -230,6 +230,32 @@ SERVICE_CLEAR_SKIPPED = "clear_skipped_version"
 SKIPPED_STATE_FILE = "ha_auto_updater_skipped.json"
 
 # Repairs issues
+# Where an update comes from. HA 2026.11 absorbed HACS into core as the
+# Marketplace and re-platformed every existing entity from "hacs" to
+# "marketplace", so both names are in the wild: older installs keep the first,
+# 2026.11 and later report the second. They share one category switch.
+HACS_PLATFORM = "hacs"
+MARKETPLACE_PLATFORM = "marketplace"
+SOURCE_HACS = "HACS"
+SOURCE_MARKETPLACE = "Marketplace"
+SOURCE_ADDON = "App"  # HA renamed add-ons to apps; the constant and option keys keep the old name
+SOURCE_FIRMWARE = "Firmware"
+SOURCE_SYSTEM = "HA System"
+SOURCE_CUSTOM = "Custom"
+# Sources whose code only loads once Home Assistant restarts
+CUSTOM_REPO_SOURCES = (SOURCE_HACS, SOURCE_MARKETPLACE)
+
+# Translation keys the Marketplace raises on a failed install, and what we
+# tell the user instead of an empty HomeAssistantError.
+MARKETPLACE_WARNING_KEY = "warning_not_accepted"
+MARKETPLACE_INSTALLED_KEY = "version_already_installed"
+
+ISSUE_MARKETPLACE_WARNING = "marketplace_warning_not_accepted"
 ISSUE_QUARANTINED_PREFIX = "quarantined_"
 ISSUE_BACKUP_FAILING = "backup_failing"
 BACKUP_FAILURE_ISSUE_THRESHOLD = 2
+
+EVENT_RUN_COMPLETE = "ha_auto_updater_run"
+
+# History note on a run that found nothing to install; consecutive ones are folded together
+NO_UPDATES_NOTE = "No updates available"

@@ -8,7 +8,7 @@
 
 A custom Home Assistant integration that automatically installs available updates on a schedule — with backup protection, pre-flight disk space guards, granular category switches, auto-quarantine, custom event hooks, and full dashboard control.
 
-> **Version:** 1.5.0 | **Requires:** Home Assistant 2024.11 or newer
+> **Version:** 1.5.2 | **Requires:** Home Assistant 2024.11 or newer (also supports the Marketplace that replaced HACS in 2026.11)
 
 ---
 
@@ -17,7 +17,7 @@ A custom Home Assistant integration that automatically installs available update
 Home Assistant surfaces updates but won't install them for you. **HA Auto Updater** does — safely and on your terms:
 
 - **Pre-flight safety guards:** Verifies host disk space (`min_disk_space_gb`) and aborts if HA is in Safe Mode.
-- **Granular category control:** Toggle updates independently for Add-ons, HACS integrations, device firmware (anything with `device_class: firmware`), and HA Core/OS.
+- **Granular category control:** Toggle updates independently for Apps, HACS / Marketplace integrations, device firmware (anything with `device_class: firmware`), and HA Core/OS.
 - **Backup before update:** Takes a full backup *right before* installing (only when there's actually something to install — never on a wasteful schedule).
 - **Auto-Quarantine:** Automatically snoozes components that fail 3 consecutive runs for 7 days to prevent repeated failure loops.
 - **Verified system updates:** Core/OS/Supervisor installs are confirmed by version on a later scan, never assumed. If HA restarts mid-run, the partial run is reconstructed and the rest of the queue resumes automatically.
@@ -32,22 +32,23 @@ Home Assistant surfaces updates but won't install them for you. **HA Auto Update
 ## Features
 
 - **Scheduled updates** — runs hourly, daily, or weekly; run time is editable right from the device page
-- **Category update toggles** — dedicated switches for Add-ons, HACS, Device Firmware, and Core/OS
+- **Category update toggles** — dedicated switches for Apps, HACS / Marketplace, Device Firmware, and Core/OS
 - **Storage & Safe Mode guards** — aborts runs if free disk space is below minimum threshold or if HA is in Safe Mode
 - **Auto-Quarantine** — automatically snoozes items failing 3 consecutive runs for 7 days
 - **Backup before update** — triggers a full HA backup before installing (only when updates are pending)
 - **Backup auto-purge** — deletes pre-update backups *it* created once they pass a configurable age
 - **Major-version protection** — uses `AwesomeVersion` for strict SemVer and CalVer version checks
 - **Beta/RC skipping** — optionally skips pre-release versions
+- **Floating-version guard** — never auto-installs a move to or from `latest`, `dev`, `beta` or `stable`
 - **Per-update snooze** — temporarily skip a specific update for N days via service call
 - **Event Bus hooks** — fires structured events on `hass.bus` for external automations
-- **Auto restart** — optionally restarts HA after installing HACS updates, which only load on restart (add-on, firmware and system updates never trigger it)
+- **Auto restart** — optionally restarts HA after installing HACS / Marketplace updates, which only load on restart (app, firmware and system updates never trigger it)
 - **Interrupted-run recovery** — a run cut short by a Core/OS restart is written to history on startup and the remaining updates run in a follow-up pass
 - **Release cooldown** — hold back each new version until it has been available a set number of days
 - **Blocking entities** — skip automatic runs while guest, vacation or party mode (or any on/off entity) is on
 - **Preview next run** — a button and a `dry_run` service that show what would install and why anything is skipped
 - **Notification buttons** — Install now, Skip this run or Snooze from the pre-update notification on your phone
-- **Health check after update** — after an add-on or device update, checks the other entities on that device came back and warns you if not
+- **Health check after update** — after an app or device update, checks the other entities on that device came back and warns you if not
 - **Skip a version** — leave one bad release alone with `skip_version`; the next version installs as normal
 - **Quiet hours** — no automatic runs between two times you choose, even across midnight
 - **Repairs integration** — quarantined updates and repeatedly failing backups appear under Settings → System → Repairs

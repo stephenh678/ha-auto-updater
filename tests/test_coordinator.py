@@ -248,6 +248,42 @@ class TestAutoUpdaterCoordinator(unittest.TestCase):
         self.assertEqual(next_run.hour, 4)
         self.assertEqual(next_run.minute, 30)
 
+    def test_next_run_time_hourly_keeps_the_configured_minute(self):
+        """Hourly used to drop the parsed minute and always fire on the hour."""
+        from datetime import timezone
+        from unittest.mock import patch
+
+        from custom_components.ha_auto_updater import coordinator as coord_mod
+        from custom_components.ha_auto_updater.const import (
+            CONF_FREQUENCY,
+            CONF_TIME_OF_DAY,
+            FREQ_HOURLY,
+        )
+
+        def at(hour, minute):
+            return datetime(2026, 5, 4, hour, minute, tzinfo=timezone.utc)
+
+        mock_entry = MagicMock()
+        mock_entry.data = {}
+        mock_entry.options = {
+            CONF_FREQUENCY: FREQ_HOURLY,
+            CONF_TIME_OF_DAY: "02:30:00",
+        }
+        coord = AutoUpdaterCoordinator(MagicMock(), mock_entry)
+
+        for now, expected in (
+            (at(1, 10), at(1, 30)),   # this hour's :30 is still ahead
+            (at(1, 30), at(2, 30)),   # due exactly now, so take the next one
+            (at(1, 45), at(2, 30)),   # this hour's has passed
+        ):
+            with patch.object(coord_mod.dt_util, "now", return_value=now):
+                self.assertEqual(coord._next_run_time(), expected)
+
+        # A whole-hour setting still behaves as it always did.
+        mock_entry.options[CONF_TIME_OF_DAY] = "02:00"
+        with patch.object(coord_mod.dt_util, "now", return_value=at(1, 10)):
+            self.assertEqual(coord._next_run_time(), at(2, 0))
+
     def test_async_install_single(self):
         """Test manual single entity install."""
         import asyncio

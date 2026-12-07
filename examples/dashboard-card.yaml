@@ -26,8 +26,9 @@ cards:
     entities:
       - entity: switch.ha_auto_updater_auto_updater
         name: Master Auto-Updater Toggle
-      - entity: switch.ha_auto_updater_auto_update_add_ons
-        name: Auto-Update Add-ons
+      # Installs made before 1.5.2 have switch.ha_auto_updater_auto_update_add_ons instead
+      - entity: switch.ha_auto_updater_auto_update_apps
+        name: Auto-Update Apps
       - entity: switch.ha_auto_updater_auto_update_hacs_integrations
         name: Auto-Update HACS Integrations
       - entity: switch.ha_auto_updater_auto_update_device_firmware
