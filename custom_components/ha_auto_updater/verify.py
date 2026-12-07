@@ -15,6 +15,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
+from .planning import RunPhase
 from .const import (
     CONF_NOTIFY_SUCCESS,
     DEFAULT_NOTIFY_SUCCESS,
@@ -133,21 +134,118 @@ class VerifyMixin:
             self.hass, timedelta(minutes=RESUME_RUN_DELAY_MINUTES), _resume
         )
 
+    # ------------------------------------------------------------------
+    # The run record
+    # ------------------------------------------------------------------
+
+    def _new_run_record(self, run_start, resume: bool, items: list[dict]) -> dict:
+        """A fresh run record, in its first phase.
+
+        The 1.x marker recorded what had happened but never where the run was,
+        so recovery had to infer the rest — and it could not tell a backup that
+        completed from one killed mid-write, nor an install never started from
+        one started and unverified. Since a Core update restarts Home Assistant
+        by design, the interrupted run is the normal case here.
+        """
+        return {
+            "phase": str(RunPhase.PLANNED),
+            "phase_entered": dt_util.now().isoformat(),
+            "started": run_start.isoformat(),
+            "resume": resume,
+            "items": items,
+            "updated": [],
+            "failed": [],
+            "triggered": [],
+            "deferred": [],
+            "current": None,
+        }
+
+    async def _async_enter_phase(self, record: dict, phase: RunPhase) -> None:
+        """Record that the run is about to do the thing this phase names.
+
+        Written *before* the work, so the file always describes the step that
+        may have been interrupted rather than the last one that finished.
+        """
+        record["phase"] = str(phase)
+        record["phase_entered"] = dt_util.now().isoformat()
+        await self._save_run_state(record)
+
+    async def _async_discard_run_record(self) -> None:
+        """End a run that installed nothing, without losing a queued follow-up.
+
+        Clearing the file outright would drop a deferred queue persisted by an
+        earlier run, so what is left behind is a record in its first phase
+        carrying only that queue — which startup recovery discards, restoring
+        the queue as it goes.
+        """
+        if self._deferred:
+            record = self._new_run_record(dt_util.now(), False, [])
+            record["deferred"] = list(self._deferred)
+            await self._save_run_state(record)
+            return
+        await self._save_run_state(None)
+
+    @staticmethod
+    def _record_phase(record: dict) -> RunPhase:
+        """The record's phase, including for a 1.x record that has none.
+
+        A phaseless record is always treated as an interrupted install, which
+        is exactly what 1.x did: it finalised any marker it found. Reading the
+        phase from ``current`` instead would be wrong, because ``current`` is
+        also None *between* installs — so a run that had installed three
+        updates and then restarted would look like one that had installed
+        nothing, and its history would be discarded.
+        """
+        raw = record.get("phase")
+        if not raw:
+            return RunPhase.INSTALLING
+        try:
+            return RunPhase(str(raw))
+        except ValueError:
+            _LOGGER.warning(
+                "Auto Updater: run record has an unknown phase %r — treating "
+                "it as an interrupted install, which never loses history.", raw,
+            )
+            return RunPhase.INSTALLING
+
     async def _async_reconcile_interrupted_run(self) -> None:
-        """On startup, turn a leftover run marker into a history entry.
+        """On startup, resume from where the run record says the run got to.
 
         A Core/OS update restarts HA part-way through a run, so the normal
-        end-of-run bookkeeping never happens. Without this, the partial run is
-        lost: successes go unreported and failures never count toward
-        quarantine.
+        end-of-run bookkeeping never happens. 1.x reconstructed the whole run
+        by inspecting the marker's outcome buckets; this dispatches on the
+        phase instead, so nothing has to be inferred.
         """
-        marker = await self._load_run_state()
-        if marker is not None:
-            _LOGGER.warning("Auto Updater: previous run was interrupted — reconstructing its result.")
-            await self._async_finalize_run_marker(
-                note="Run interrupted by restart (reconstructed on startup)", marker=marker
-            )
-        # Either the reconstruction above or a completed run that ended with a
+        record = await self._load_run_state()
+        if record is not None:
+            phase = self._record_phase(record)
+
+            if phase in (RunPhase.PLANNED, RunPhase.WAITING, RunPhase.BACKING_UP):
+                # Nothing was installed in any of these phases. Reconstructing
+                # a run that installed nothing would write a misleading
+                # history entry and re-queue items the next scan will find
+                # anyway, so drop the record and let the schedule run again.
+                _LOGGER.info(
+                    "Auto Updater: previous run was interrupted during '%s', "
+                    "before anything was installed — discarding it.", phase,
+                )
+                record_deferred = [
+                    d for d in record.get("deferred", []) if isinstance(d, dict)
+                ]
+                if record_deferred and not self._deferred:
+                    self._deferred = record_deferred
+                await self._save_run_state(None)
+            else:
+                _LOGGER.warning(
+                    "Auto Updater: previous run was interrupted during '%s' — "
+                    "recovering its result.", phase,
+                )
+                await self._async_finalize_run_marker(
+                    note="Run interrupted by restart (recovered on startup)",
+                    marker=record,
+                )
+
+        # Either the recovery above or a completed run that ended with a
         # system update left a follow-up queue behind; the restart killed the
         # in-process timer, so re-arm it here.
         if self._deferred:

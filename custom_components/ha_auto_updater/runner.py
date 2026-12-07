@@ -53,7 +53,7 @@ from .const import (
     SYSTEM_UPDATE_WATCH_SECONDS,
     VERIFY_GRACE_SECONDS,
 )
-from .planning import InstallOutcome
+from .planning import InstallOutcome, RunPhase
 from .util import describe_error, entity_title
 
 _LOGGER = logging.getLogger(__name__)
@@ -310,19 +310,13 @@ class RunnerMixin:
             if is_system_update:
                 # Same run marker a full run writes: a Core/OS restart part-way
                 # through the install must not lose the record of it.
-                await self._save_run_state({
-                    "started": dt_util.now().isoformat(),
-                    "resume": False,
-                    "items": [],
-                    "updated": [],
-                    "failed": [],
-                    "triggered": [],
-                    "deferred": list(self._deferred),
-                    "current": {
-                        "entity_id": entity_id, "title": title,
-                        "from": installed, "to": latest, "release_url": release_url,
-                    },
-                })
+                single_marker = self._new_run_record(dt_util.now(), False, [])
+                single_marker["deferred"] = list(self._deferred)
+                single_marker["current"] = {
+                    "entity_id": entity_id, "title": title,
+                    "from": installed, "to": latest, "release_url": release_url,
+                }
+                await self._async_enter_phase(single_marker, RunPhase.INSTALLING)
             outcome, error = await self._install_with_retry(
                 entity_id, title, latest, is_system_update, retry_delay
             )
@@ -448,13 +442,27 @@ class RunnerMixin:
             {"available_count": len(available), "titles": titles},
         )
 
-        if not await self._async_run_pre_update_backup(resume):
+        # The record exists before the first thing that can be interrupted.
+        # 1.x only wrote it once the backup and the pre-update wait were both
+        # behind it, so a restart during either left no trace of the run at
+        # all — and took any persisted follow-up queue with it.
+        record = self._new_run_record(run_start, resume, list(self.pending_updates))
+        record["deferred"] = list(self._deferred)
+        await self._save_run_state(record)
+
+        if not await self._async_run_pre_update_backup(resume, record=record):
+            await self._async_discard_run_record()
             return
 
-        if not await self._async_await_pre_update_delay(available, titles, resume, manual):
+        if not await self._async_await_pre_update_delay(
+            available, titles, resume, manual, record=record
+        ):
+            await self._async_discard_run_record()
             return
 
-        results = await self._async_install_queue(available, resume, run_start)
+        results = await self._async_install_queue(
+            available, resume, run_start, record=record
+        )
         await self._async_persist_run_results(results, run_start, resume)
         await self._async_send_run_notifications(results)
         await self._async_restart_if_needed(results)
@@ -540,7 +548,9 @@ class RunnerMixin:
         self.hass.bus.async_fire(EVENT_RUN_FINISHED, {"total_updated": 0, "total_failed": 0, "duration_seconds": 0})
         self._notify_listeners()
 
-    async def _async_run_pre_update_backup(self, resume: bool) -> bool:
+    async def _async_run_pre_update_backup(
+        self, resume: bool, *, record: dict | None = None
+    ) -> bool:
         """Take the pre-update backup. False ends the run.
 
         A backup that timed out ends the run whatever strict mode says: it may
@@ -552,6 +562,9 @@ class RunnerMixin:
         if resume:
             _LOGGER.info("Auto Updater: follow-up pass — reusing the backup taken before the interrupted run.")
             return True
+
+        if record is not None:
+            await self._async_enter_phase(record, RunPhase.BACKING_UP)
 
         _LOGGER.info("Auto Updater: creating backup before updates…")
         outcome = await self._async_take_pre_update_backup(
@@ -601,7 +614,8 @@ class RunnerMixin:
         return True
 
     async def _async_await_pre_update_delay(
-        self, available: list, titles: list[str], resume: bool, manual: bool
+        self, available: list, titles: list[str], resume: bool, manual: bool,
+        *, record: dict | None = None,
     ) -> bool:
         """Give notice, then wait out the pre-update delay. False ends the run.
 
@@ -612,6 +626,9 @@ class RunnerMixin:
         pre_notify_delay = int(self.options.get(CONF_PRE_NOTIFY_DELAY, DEFAULT_PRE_NOTIFY_DELAY))
         if pre_notify_delay <= 0 or resume:
             return True
+
+        if record is not None:
+            await self._async_enter_phase(record, RunPhase.WAITING)
 
         _LOGGER.info(
             "Auto Updater: sending pre-update notice, waiting %d min before installing…",
@@ -682,7 +699,8 @@ class RunnerMixin:
         return True
 
     async def _async_install_queue(
-        self, available: list, resume: bool, run_start: datetime
+        self, available: list, resume: bool, run_start: datetime,
+        *, record: dict | None = None,
     ) -> dict:
         """Install each queued update in turn and report what happened.
 
@@ -706,19 +724,15 @@ class RunnerMixin:
         self._dismiss_notification("ha_auto_updater_pre_update")
         self._dismiss_notification("ha_auto_updater_backup_done")
 
-        run_marker: dict = {
-            "started": run_start.isoformat(),
-            "resume": resume,
-            # Already built by _async_build_run_queue for the same entities.
-            "items": list(self.pending_updates),
-            "updated": [],
-            "failed": [],
-            "triggered": [],
-            "deferred": [],
-            "current": None,
-        }
+        # The caller's record, carried through from before the backup. A
+        # direct call (a test, a resumed partial run) gets a fresh one. Items
+        # were already built by _async_build_run_queue for the same entities.
+        run_marker = record if record is not None else self._new_run_record(
+            run_start, resume, list(self.pending_updates)
+        )
         self._deferred = []  # this run supersedes any queued follow-up
-        await self._save_run_state(run_marker)
+        run_marker["deferred"] = []
+        await self._async_enter_phase(run_marker, RunPhase.INSTALLING)
 
         for i, candidate in enumerate(available):
             entity_id = candidate.entity_id
@@ -757,7 +771,9 @@ class RunnerMixin:
                 )
                 deferred_items = self._build_pending_list(available[i + 1:])
                 run_marker["deferred"] = deferred_items
-                await self._save_run_state(run_marker)
+                # Handed to the Supervisor: the outcome is not known yet, and
+                # the restart it triggers is expected to land here.
+                await self._async_enter_phase(run_marker, RunPhase.VERIFYING)
                 break
 
             await self._save_run_state(run_marker)
