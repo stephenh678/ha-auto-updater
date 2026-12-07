@@ -36,6 +36,7 @@ from .const import (
     CONF_STAGGER_DELAY,
     CONF_TIME_OF_DAY,
     CONF_WEEKLY_DIGEST,
+    DATA_COORDINATOR,
     DAYS_OF_WEEK,
     DEFAULT_ABORT_ON_BACKUP_FAILURE,
     DEFAULT_BACKUP_KEEP_DAYS,
@@ -58,6 +59,7 @@ from .const import (
     FREQUENCY_OPTIONS,
     MAX_RELEASE_AGE_DAYS,
 )
+from .settings import SETTING_DEFAULTS
 from .util import entity_title
 
 
@@ -218,7 +220,7 @@ def _build_schema(options: dict, update_entity_map: dict) -> vol.Schema:
 class AutoUpdaterConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle the initial setup UI."""
 
-    VERSION = 1
+    VERSION = 2
 
     async def async_step_user(self, user_input: dict | None = None):
         if self._async_current_entries():
@@ -247,7 +249,26 @@ class AutoUpdaterOptionsFlow(config_entries.OptionsFlow):
         if user_input is not None:
             # An emptied entity selector is left out of the submitted form.
             user_input = {CONF_BLOCKING_ENTITIES: [], CONF_QUIET_START: "", CONF_QUIET_END: "", **user_input}
-            return self.async_create_entry(title="", data={**current, **user_input})
+            merged = {**current, **user_input}
+
+            # Write the settings file, which is what the integration reads.
+            # The entry's options are written too, by async_create_entry below:
+            # they are the lower layer, and keeping them current is what makes
+            # a rollback to 1.5.2 land on the user's latest configuration
+            # rather than whatever they had before migrating.
+            coordinator = (
+                self.hass.data.get(DOMAIN, {})
+                .get(self.config_entry.entry_id, {})
+                .get(DATA_COORDINATOR)
+            )
+            if coordinator is not None:
+                known = {k: v for k, v in merged.items() if k in SETTING_DEFAULTS}
+                await coordinator.async_set_settings(known)
+                # The update listener used to re-arm the timer from its own
+                # task; now the flow awaits it in order.
+                await coordinator.async_apply_schedule_change()
+
+            return self.async_create_entry(title="", data=merged)
 
         return self.async_show_form(
             step_id="init",

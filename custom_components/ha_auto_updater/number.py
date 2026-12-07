@@ -58,8 +58,9 @@ class ReleaseCooldownNumber(NumberEntity):
         return float(self._coordinator._min_release_age_days())
 
     async def async_set_native_value(self, value: float) -> None:
-        # Saving options fires the update listener, which rescans pending
-        # updates so the cooling_down list reflects the new value right away.
-        new_options = {**self._entry.options, CONF_MIN_RELEASE_AGE_DAYS: int(value)}
-        self.hass.config_entries.async_update_entry(self._entry, options=new_options)
+        # Rescan straight afterwards, awaited, so the cooling_down list
+        # reflects the new value right away. 1.x got that as a side effect of
+        # the config-entry update listener firing.
+        await self._coordinator.async_set_setting(CONF_MIN_RELEASE_AGE_DAYS, int(value))
+        await self._coordinator._async_scan_pending(None)
         self.async_write_ha_state()

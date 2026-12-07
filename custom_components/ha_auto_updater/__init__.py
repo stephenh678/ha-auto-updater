@@ -12,6 +12,7 @@ from homeassistant.core import (
     ServiceResponse,
     SupportsResponse,
 )
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 
@@ -29,6 +30,7 @@ from .const import (
     SERVICE_SNOOZE_UPDATE,
 )
 from .coordinator import AutoUpdaterCoordinator
+from .settings import SettingsStore, settings_from_entry
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -52,9 +54,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await coordinator.async_setup()
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
-    # React to options changes without a full entry reload
-    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
 
     # Manual trigger service
     async def _handle_run_updates(call: ServiceCall) -> None:
@@ -166,18 +165,77 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return unloaded
 
 
-async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Respond to options changes without a full entry reload.
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Move a 1.x entry's settings into the integration's own settings file.
 
-    Switches already handle their own side-effects in _on_changed.
-    This listener handles schedule changes made via the config flow dialog.
+    Three rules govern this, and they come from one fact: this integration
+    installs its own updates. If 2.0.0 fails to set up, the component that
+    performs rollbacks is the component that is down, on a machine nobody is
+    watching, and the symptom is silence.
+
+    1. A failed migration still loads. This returns True on every path. The
+       entry comes up with settings at their documented defaults and a repair
+       issue naming what went wrong; it never refuses setup.
+    2. The old data is not deleted. ``entry.options`` is left exactly as found,
+       and stays readable as the lower layer of
+       :class:`~.settings.SettingsStore`, so a rollback to 1.5.2 finds the
+       user's configuration where it left it.
+    3. The write is verified before the version is bumped. The settings file is
+       written, re-read from disk, and compared key by key; a mismatch counts
+       as a failure.
     """
-    coordinator: AutoUpdaterCoordinator = hass.data[DOMAIN][entry.entry_id][DATA_COORDINATOR]
-    coordinator._apply_log_level()
-    if coordinator.enabled and coordinator.unloaded:
-        # Turned back on from the Configure dialog after the master switch had
-        # unloaded the scheduler: restore the timer, scans and notification buttons.
-        await coordinator.async_setup()
-        return
-    await coordinator._async_reschedule()
-    await coordinator._async_scan_pending(None)
+    if entry.version > 2:
+        # Downgraded from a future version: nothing sensible to do, and
+        # refusing setup would stop updates entirely.
+        _LOGGER.warning(
+            "Auto Updater: config entry is version %d, newer than this "
+            "version understands. Continuing with defaults where needed.",
+            entry.version,
+        )
+        return True
+
+    if entry.version == 1:
+        adopted = settings_from_entry(entry)
+        try:
+            store = SettingsStore(hass)
+            await store.async_seed(adopted)
+
+            # Read it back from disk rather than trusting the write.
+            verify = SettingsStore(hass)
+            await verify.async_load()
+            written = verify.stored
+            mismatched = {
+                k: (v, written.get(k))
+                for k, v in adopted.items()
+                if written.get(k) != v
+            }
+            if mismatched:
+                raise ValueError(
+                    "settings file does not match what was written: {}".format(
+                        ", ".join(sorted(mismatched))
+                    )
+                )
+        except Exception:
+            _LOGGER.exception(
+                "Auto Updater: could not migrate settings out of the config "
+                "entry. Loading with defaults; your existing settings are "
+                "untouched in the config entry and will still be read."
+            )
+            ir.async_create_issue(
+                hass,
+                DOMAIN,
+                "settings_migration_failed",
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="settings_migration_failed",
+            )
+            return True
+
+        hass.config_entries.async_update_entry(entry, version=2)
+        _LOGGER.info(
+            "Auto Updater: migrated %d setting(s) out of the config entry into "
+            "its own settings file. The config entry is left unchanged.",
+            len(adopted),
+        )
+
+    return True

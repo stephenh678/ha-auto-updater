@@ -50,6 +50,7 @@ from .notifications import NotificationsMixin
 from .planning import _HA_SYSTEM_UPDATE_ENTITIES  # noqa: F401  (re-exported for tests)
 from .policies import PoliciesMixin
 from .runner import RunnerMixin
+from .settings import SettingsStore
 from .storage import JsonStore
 from .verify import VerifyMixin
 
@@ -141,6 +142,12 @@ class AutoUpdaterCoordinator(
         self._skipped_store = JsonStore(hass, SKIPPED_STATE_FILE, "skipped versions")
         self._seen_store = JsonStore(hass, SEEN_STATE_FILE, "version first-seen state")
         self._digest_store = JsonStore(hass, DIGEST_STATE_FILE, "digest state")
+        # Settings live in their own file from 2.0.0. The config entry stays
+        # readable underneath as the 1.x base, so an entry that has not
+        # migrated still behaves and a rollback finds its configuration.
+        self._settings = SettingsStore(
+            hass, base=lambda: {**dict(self.entry.data or {}), **dict(self.entry.options or {})}
+        )
 
     # ------------------------------------------------------------------
     # Properties
@@ -148,7 +155,16 @@ class AutoUpdaterCoordinator(
 
     @property
     def options(self) -> dict:
-        return {**self.entry.data, **self.entry.options}
+        """The effective settings.
+
+        One read path for all 34 of them, which is what made moving the write
+        target a contained change rather than a rewrite of every call site.
+        """
+        return self._settings.as_dict()
+
+    @property
+    def settings(self) -> SettingsStore:
+        return self._settings
 
     @property
     def enabled(self) -> bool:
@@ -186,6 +202,8 @@ class AutoUpdaterCoordinator(
 
     async def _async_setup_locked(self) -> None:
         self._unloaded = False
+        # First, because _apply_log_level and every guard below reads options.
+        await self._settings.async_load()
         if self._unsub_scan is not None:
             self._unsub_scan()
             self._unsub_scan = None
@@ -321,6 +339,36 @@ class AutoUpdaterCoordinator(
     # ------------------------------------------------------------------
     # Shared update filter & safety guards
     # ------------------------------------------------------------------
+
+    async def async_set_setting(self, key: str, value) -> None:
+        """Change one setting, persist it, and react to it.
+
+        The single write path, replacing ``async_update_entry`` on the config
+        entry. Nothing here runs as a detached task, so a toggle can no longer
+        interleave with a listener reacting to the same toggle.
+        """
+        await self._settings.async_set(key, value)
+        if key == CONF_DEBUG:
+            self._apply_log_level()
+        self._notify_listeners()
+
+    async def async_set_settings(self, values: dict) -> None:
+        """Change several settings at once — the options flow's write path."""
+        await self._settings.async_update(values)
+        self._apply_log_level()
+        self._notify_listeners()
+
+    async def async_apply_schedule_change(self) -> None:
+        """Re-arm the timer and rescan after a schedule setting changed.
+
+        The config-entry update listener used to do this, from its own task.
+        Callers now await it, in order, on the same loop.
+        """
+        if self.enabled and self.unloaded:
+            await self.async_setup()
+            return
+        await self._async_reschedule()
+        await self._async_scan_pending(None)
 
     def _check_disk_space(self, min_gb: float) -> tuple[bool, float | None]:
         """Free space in the config dir. Returns (is_ok, free_gb).

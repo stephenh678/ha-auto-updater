@@ -259,3 +259,4 @@ EVENT_RUN_COMPLETE = "ha_auto_updater_run"
 
 # History note on a run that found nothing to install; consecutive ones are folded together
 NO_UPDATES_NOTE = "No updates available"
+SETTINGS_STATE_FILE = "ha_auto_updater_settings.json"

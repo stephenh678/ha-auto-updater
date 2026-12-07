@@ -3,10 +3,7 @@ import asyncio
 import unittest
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
-from custom_components.ha_auto_updater import (
-    _async_options_updated,
-    async_unload_entry,
-)
+from custom_components.ha_auto_updater import async_unload_entry
 from custom_components.ha_auto_updater import coordinator as coord_mod
 from custom_components.ha_auto_updater import runner as runner_mod
 from custom_components.ha_auto_updater.const import NO_UPDATES_NOTE
@@ -54,18 +51,29 @@ class TestScheduleSurvivesFailures(unittest.TestCase):
         self.assertFalse(coord.unloaded)
 
     def test_options_dialog_reenable_restores_scheduler(self):
+        """2.0.0 removed the config-entry update listener; the Configure
+        dialog awaits async_apply_schedule_change instead, which does the same
+        work in order rather than from its own task."""
         coord, hass = _make_coord()
         coord._unloaded = True
         coord.async_setup = AsyncMock()
         coord._async_reschedule = AsyncMock()
         coord._async_scan_pending = AsyncMock()
         coord._apply_log_level = MagicMock()
-        hass.data = {DOMAIN: {"abc": {DATA_COORDINATOR: coord}}}
-        entry = MagicMock()
-        entry.entry_id = "abc"
-        asyncio.run(_async_options_updated(hass, entry))
+        asyncio.run(coord.async_apply_schedule_change())
         coord.async_setup.assert_awaited_once()
         coord._async_reschedule.assert_not_awaited()
+
+    def test_schedule_change_while_enabled_reschedules_and_rescans(self):
+        coord, _ = _make_coord()
+        coord._unloaded = False
+        coord.async_setup = AsyncMock()
+        coord._async_reschedule = AsyncMock()
+        coord._async_scan_pending = AsyncMock()
+        asyncio.run(coord.async_apply_schedule_change())
+        coord.async_setup.assert_not_awaited()
+        coord._async_reschedule.assert_awaited_once()
+        coord._async_scan_pending.assert_awaited_once()
 
     def test_entry_stays_intact_when_platforms_fail_to_unload(self):
         coord, hass = _make_coord()

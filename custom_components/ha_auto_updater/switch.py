@@ -130,8 +130,10 @@ class _FeatureSwitch(SwitchEntity):
         await self._set_value(False)
 
     async def _set_value(self, value: bool) -> None:
-        new_options = {**self._entry.options, self._conf_key: value}
-        self.hass.config_entries.async_update_entry(self._entry, options=new_options)
+        # Writes the settings file, not the config entry. The entry's update
+        # listener ran as its own task, so this used to race whatever the
+        # listener did about the same change.
+        await self._coordinator.async_set_setting(self._conf_key, value)
         await self._on_changed(value)
         self.async_write_ha_state()
 

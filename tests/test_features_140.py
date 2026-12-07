@@ -505,10 +505,14 @@ class TestReleaseCooldownNumber(unittest.TestCase):
         self.assertEqual(entity.native_value, 3.0)
         self.assertEqual((entity.native_min_value, entity.native_max_value), (0, 60))
 
+        # 2.0.0 writes the settings file, not the config entry, and rescans
+        # straight afterwards instead of relying on the update listener.
+        coord.async_set_setting = AsyncMock()
+        coord._async_scan_pending = AsyncMock()
         asyncio.run(entity.async_set_native_value(7.0))
-        hass.config_entries.async_update_entry.assert_called_once_with(
-            coord.entry, options={CONF_MIN_RELEASE_AGE_DAYS: 7, "other_option": True}
-        )
+        coord.async_set_setting.assert_awaited_once_with(CONF_MIN_RELEASE_AGE_DAYS, 7)
+        coord._async_scan_pending.assert_awaited_once()
+        hass.config_entries.async_update_entry.assert_not_called()
         entity.async_write_ha_state.assert_called_once()
 
     def test_value_from_initial_setup_data(self):

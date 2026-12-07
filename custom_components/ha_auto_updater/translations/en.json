@@ -117,6 +117,10 @@
     "marketplace_warning_not_accepted": {
       "title": "Accept the Marketplace notice to allow automatic updates",
       "description": "Auto Updater could not install a Marketplace (HACS) update because nobody has accepted the Marketplace risk notice on this system.\n\nHome Assistant 2026.11 requires someone to accept it once before anything can be installed or updated — including by automations, which run without a user.\n\nOpen **Settings → Marketplace**, read the notice and select *I understand the risks and agree*. The next run will install normally. This issue clears after the next successful update."
+    },
+    "settings_migration_failed": {
+      "title": "Auto Updater: settings could not be migrated",
+      "description": "Auto Updater could not move your settings into its own settings file while upgrading to 2.0.0, so it has started with default values for anything it could not read.\n\n**Your settings have not been lost.** They are still stored in the integration's config entry, untouched, and Auto Updater still reads them from there. Automatic updates have not been reconfigured.\n\nThe most likely cause is that the configuration folder could not be written to. Check the Home Assistant log for the reason, make sure there is free disk space, then restart Home Assistant to try the migration again."
     }
   }
 }

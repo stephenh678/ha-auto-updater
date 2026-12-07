@@ -95,8 +95,7 @@ class RunTimeSelectEntity(SelectEntity):
     async def async_select_option(self, option: str) -> None:
         """Save the selected time and reschedule the next run immediately."""
         time_str = _label_to_24h(option)
-        new_options = {**self._entry.options, CONF_TIME_OF_DAY: time_str}
-        self.hass.config_entries.async_update_entry(self._entry, options=new_options)
+        await self._coordinator.async_set_setting(CONF_TIME_OF_DAY, time_str)
         await self._coordinator._async_reschedule()
         self.async_write_ha_state()
 
