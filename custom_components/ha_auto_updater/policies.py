@@ -173,27 +173,45 @@ class PoliciesMixin:
             ))
         return out
 
+    def _blocker_dicts(self) -> list[dict]:
+        """The blockers as plain dicts, the shape the sensor and dry run use."""
+        return [
+            d.as_dict() | {"automatic_runs_only": automatic_only}
+            for d, automatic_only in self._run_blockers()
+        ]
+
+    def _refresh_decisions(self) -> None:
+        """Recompute the cached blockers and advisories."""
+        self.run_blockers = self._blocker_dicts()
+        self.run_advisories = self._run_advisories()
+
     def _run_advisories(self) -> list[dict]:
         """Things worth telling the user that did not stop the run.
 
         The free-space guard fails open, so a broken probe must not be silent:
         without this it would read as "the guard passed".
         """
-        out: list[dict] = []
         min_disk_gb = float(
             self.options.get(CONF_MIN_DISK_SPACE_GB, DEFAULT_MIN_DISK_SPACE_GB)
         )
-        if min_disk_gb > 0:
-            _ok, free_gb = self._check_disk_space(min_disk_gb)
-            if free_gb is None:
-                out.append({
-                    "reason": "disk_check_unavailable",
-                    "detail": (
-                        "Free disk space could not be measured, so the "
-                        f"{min_disk_gb:.2f} GB minimum was not enforced."
-                    ),
-                })
-        return out
+        if min_disk_gb <= 0:
+            return []
+        _ok, free_gb = self._check_disk_space(min_disk_gb)
+        return self._disk_advisories(min_disk_gb, free_gb)
+
+    @staticmethod
+    def _disk_advisories(min_disk_gb: float, free_gb: float | None) -> list[dict]:
+        """The advisory for a probe that has already run, so a caller holding
+        its result does not have to measure the disk a second time."""
+        if min_disk_gb <= 0 or free_gb is not None:
+            return []
+        return [{
+            "reason": "disk_check_unavailable",
+            "detail": (
+                "Free disk space could not be measured, so the "
+                f"{min_disk_gb:.2f} GB minimum was not enforced."
+            ),
+        }]
 
     def _skip_if_blocked(self) -> bool:
         """Skip an automatic run during quiet hours or while a blocking entity is on.

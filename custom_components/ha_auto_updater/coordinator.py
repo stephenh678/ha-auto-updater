@@ -130,6 +130,11 @@ class AutoUpdaterCoordinator(
         # Why the last run was held back, as data. The status string alone
         # could only say "Skipped (Blocked)"; the reasons lived in the log.
         self.last_run_blockers: list[dict] = []
+        # Recomputed on every scan rather than read from the sensor, because
+        # the disk-space guard behind it does a filesystem call and attribute
+        # reads happen on every state write.
+        self.run_blockers: list[dict] = []
+        self.run_advisories: list[dict] = []
         self.last_run_duration: int = 0   # seconds
         self.next_run: datetime | None = None
         self.history: list[dict] = []

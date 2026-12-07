@@ -101,6 +101,7 @@ class RunnerMixin:
         # A new integration may have added an update entity since the last
         # scan; pick it up for event-driven refresh while we are here.
         self._async_resubscribe_update_entities()
+        self._refresh_decisions()
 
         self.pending_count = len(available)
         self.pending_updates = self._build_pending_list(available)
@@ -489,6 +490,9 @@ class RunnerMixin:
 
         min_disk_gb = float(self.options.get(CONF_MIN_DISK_SPACE_GB, DEFAULT_MIN_DISK_SPACE_GB))
         space_ok, free_gb = self._check_disk_space(min_disk_gb)
+        # From the probe just made, so history records what this run could not
+        # enforce without measuring the disk again.
+        self.run_advisories = self._disk_advisories(min_disk_gb, free_gb)
         if not space_ok:
             _LOGGER.error(
                 "Auto Updater: insufficient disk space (%.2f GB available, %.2f GB required) — aborting update run.",
@@ -915,6 +919,7 @@ class RunnerMixin:
                 run_end, updated_items, failed_items, duration,
                 triggered=triggered_items, deferred=deferred_items,
                 note="Resumed run" if resume else None,
+                advisories=self.run_advisories,
             )
         )
         await self._save_run_state(None)

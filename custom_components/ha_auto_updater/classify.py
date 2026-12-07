@@ -337,8 +337,7 @@ class ClassifyMixin:
             "generated_at": dt_util.now().isoformat(),
             "would_install": would_install,
             "skipped": skipped,
-            "blockers": [d.as_dict() | {"automatic_runs_only": only}
-                         for d, only in self._run_blockers()],
+            "blockers": self._blocker_dicts(),
             # Things that did not stop the run but the user should know about.
             "advisories": self._run_advisories(),
             "backup_before_update": bool(

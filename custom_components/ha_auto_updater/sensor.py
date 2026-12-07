@@ -152,6 +152,27 @@ class LastRunStatusSensor(_BaseAutoUpdaterSensor):
         return self._coordinator.last_run_status
 
     @property
+    def extra_state_attributes(self) -> dict:
+        """Why a run would not happen now, and why the last one did not.
+
+        Until 2.0.0 these reasons went to the log only, so "it says Aborted,
+        but why?" and "why didn't it run at 02:00?" were answerable from
+        nowhere a dashboard or an automation could reach.
+        """
+        blockers = self._coordinator.run_blockers
+        return {
+            "blocked": bool(blockers),
+            "blocked_reasons": [b["reason"] for b in blockers],
+            "blockers": blockers,
+            # Did not stop the run, but the user should know: a free-space
+            # probe that failed, for instance, since that guard fails open.
+            "advisories": self._coordinator.run_advisories,
+            # What actually held back the most recent scheduled run, which may
+            # no longer be in effect — quiet hours, typically.
+            "last_run_blockers": self._coordinator.last_run_blockers,
+        }
+
+    @property
     def icon(self) -> str:
         icons = {
             "Running": "mdi:sync",

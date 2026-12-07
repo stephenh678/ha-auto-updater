@@ -26,6 +26,7 @@ class HistoryMixin:
         triggered: list[dict] | None = None,
         deferred: list[dict] | None = None,
         note: str | None = None,
+        advisories: list[dict] | None = None,
     ) -> dict:
         """Build a history entry. Titles are kept for display; entity ids are the key."""
         entry = {
@@ -56,6 +57,14 @@ class HistoryMixin:
             ]
         if deferred:
             entry["deferred"] = [d["title"] for d in deferred]
+        if advisories:
+            # A guard that could not be evaluated is part of the record of
+            # what happened: without it, "the disk check passed" and "the disk
+            # check could not run" read the same in history.
+            entry["advisories"] = [
+                {"reason": a.get("reason"), "detail": a.get("detail")}
+                for a in advisories
+            ]
         if note:
             entry["note"] = note
         return entry
