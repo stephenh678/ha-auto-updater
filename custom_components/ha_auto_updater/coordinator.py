@@ -10,10 +10,13 @@ import shutil
 from datetime import datetime, timedelta
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import (
+    async_call_later,
     async_track_point_in_time,
+    async_track_state_change_event,
     async_track_time_interval,
 )
 from homeassistant.util import dt as dt_util
@@ -44,6 +47,8 @@ from .const import (
     SEEN_STATE_FILE,
     SKIPPED_STATE_FILE,
     SNOOZE_STATE_FILE,
+    UPDATE_DOMAIN,
+    UPDATE_SCAN_DEBOUNCE_SECONDS,
 )
 from .history import HistoryMixin
 from .notifications import NotificationsMixin
@@ -73,6 +78,10 @@ class AutoUpdaterCoordinator(
         self._unsub_timer = None
         self._unsub_scan = None
         self._unsub_resume = None
+        self._unsub_states = None
+        self._unsub_registry = None
+        self._unsub_debounce = None
+        self._tracked_update_entities: frozenset[str] = frozenset()
         self._is_running = False
         self._scan_in_progress = False
         # Set by _create_backup when the backup didn't finish in time and may
@@ -219,9 +228,18 @@ class AutoUpdaterCoordinator(
         # Scan for pending updates immediately, then every 30 minutes so the
         # sensor stays current between scheduled install runs.
         await self._async_scan_pending(None)
+        # The interval is now a net under the state subscriptions below, not
+        # the only way the sensor learns anything: until 2.0.0 an update that
+        # appeared just after a scan sat unseen for up to 30 minutes.
         self._unsub_scan = async_track_time_interval(
             self.hass, self._async_scan_pending, timedelta(minutes=30)
         )
+        self._async_resubscribe_update_entities()
+        if self._unsub_registry is None:
+            self._unsub_registry = self.hass.bus.async_listen(
+                er.EVENT_ENTITY_REGISTRY_UPDATED,
+                self._handle_entity_registry_event,
+            )
         # Buttons on the pre-update mobile notification
         if self._unsub_action is None:
             self._unsub_action = self.hass.bus.async_listen(
@@ -244,6 +262,16 @@ class AutoUpdaterCoordinator(
         if self._unsub_resume is not None:
             self._unsub_resume()
             self._unsub_resume = None
+        if self._unsub_states is not None:
+            self._unsub_states()
+            self._unsub_states = None
+        self._tracked_update_entities = frozenset()
+        if self._unsub_registry is not None:
+            self._unsub_registry()
+            self._unsub_registry = None
+        if self._unsub_debounce is not None:
+            self._unsub_debounce()
+            self._unsub_debounce = None
         # Stop a run that is sleeping in a pre-notify / stagger / retry wait so
         # an integration reload or HA shutdown doesn't leave it running detached.
         task = self._run_task
@@ -267,6 +295,99 @@ class AutoUpdaterCoordinator(
         level = logging.DEBUG if self.debug else logging.INFO
         logging.getLogger("custom_components.ha_auto_updater").setLevel(level)
         _LOGGER.debug("Auto Updater: debug logging %s.", "enabled" if self.debug else "disabled")
+
+    # ------------------------------------------------------------------
+    # Update freshness
+    # ------------------------------------------------------------------
+
+    @callback
+    def _async_resubscribe_update_entities(self) -> None:
+        """Watch every update entity, re-subscribing when the set changes.
+
+        async_track_state_change_event takes a fixed list, so an integration
+        added after setup would never be watched. The entity set is recomputed
+        here, and this is called from setup, from the registry listener and
+        after every scan, so a new update entity is picked up at the first of
+        those — with the 30-minute interval behind it as a net.
+        """
+        if self._unloaded:
+            return
+        entity_ids = frozenset(
+            state.entity_id for state in self.hass.states.async_all(UPDATE_DOMAIN)
+        )
+        if entity_ids == self._tracked_update_entities and self._unsub_states is not None:
+            return
+        if self._unsub_states is not None:
+            self._unsub_states()
+            self._unsub_states = None
+        self._tracked_update_entities = entity_ids
+        if not entity_ids:
+            return
+        self._unsub_states = async_track_state_change_event(
+            self.hass, sorted(entity_ids), self._handle_update_state_event
+        )
+        _LOGGER.debug(
+            "Auto Updater: watching %d update entity/entities for changes.",
+            len(entity_ids),
+        )
+
+    @callback
+    def _handle_entity_registry_event(self, event) -> None:
+        """An entity was added, removed or renamed: the watched set may differ."""
+        if str(event.data.get("entity_id", "")).startswith(f"{UPDATE_DOMAIN}."):
+            self._async_resubscribe_update_entities()
+
+    @callback
+    def _handle_update_state_event(self, event) -> None:
+        """An update entity changed. Scan, once, shortly.
+
+        Only a change that could alter what is pending counts: HA writes a
+        state object for every attribute change, and an entity becoming
+        unavailable and back again must not be mistaken for an update.
+        """
+        if self._unloaded or self._is_running:
+            # During a run the installs themselves flip these states; the run
+            # recomputes everything when it finishes.
+            return
+        old_state = event.data.get("old_state")
+        new_state = event.data.get("new_state")
+        if old_state is not None and new_state is not None and not self._update_state_differs(
+            old_state, new_state
+        ):
+            return
+        self._schedule_debounced_scan()
+
+    @staticmethod
+    def _update_state_differs(old_state, new_state) -> bool:
+        """Whether two states of one update entity mean different work."""
+        if old_state.state != new_state.state:
+            return True
+        return any(
+            old_state.attributes.get(key) != new_state.attributes.get(key)
+            for key in ("installed_version", "latest_version", "skipped_version")
+        )
+
+    @callback
+    def _schedule_debounced_scan(self) -> None:
+        """Collapse a burst of update-entity changes into one scan.
+
+        A restart or an integration reload writes dozens of these within a
+        second or two; one scan after the burst is both cheaper and more
+        accurate than one per entity.
+        """
+        if self._unsub_debounce is not None:
+            self._unsub_debounce()
+            self._unsub_debounce = None
+
+        async def _scan(_now) -> None:
+            self._unsub_debounce = None
+            if self._unloaded or self._is_running:
+                return
+            await self._async_scan_pending(None)
+
+        self._unsub_debounce = async_call_later(
+            self.hass, UPDATE_SCAN_DEBOUNCE_SECONDS, _scan
+        )
 
     # ------------------------------------------------------------------
     # Scheduling

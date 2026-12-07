@@ -98,6 +98,10 @@ class RunnerMixin:
         ]
         self._reconcile_quarantine_issues()
 
+        # A new integration may have added an update entity since the last
+        # scan; pick it up for event-driven refresh while we are here.
+        self._async_resubscribe_update_entities()
+
         self.pending_count = len(available)
         self.pending_updates = self._build_pending_list(available)
 

@@ -168,6 +168,11 @@ UNRECORDED_BACKUP_DAYS = 2
 # Minutes after startup to run a follow-up pass when the previous run was cut
 # short by a system update restart and still had updates queued.
 RESUME_RUN_DELAY_MINUTES = 10
+# Seconds to wait after an update entity changes before rescanning, so the
+# burst of state writes that follows a restart or a reload costs one scan.
+UPDATE_SCAN_DEBOUNCE_SECONDS = 2
+# The domain update entities live in.
+UPDATE_DOMAIN = "update"
 
 # Seconds to allow a pre-update backup to complete
 BACKUP_TIMEOUT_SECONDS = 1800
