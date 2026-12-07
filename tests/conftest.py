@@ -1,72 +1,39 @@
-"""Pytest configuration and Home Assistant stubs for unit testing."""
+"""Pytest configuration.
+
+This suite requires a real Home Assistant install and refuses to run without
+one, on purpose.
+
+Until 2.0.0 this file fabricated the whole ``homeassistant`` module tree out of
+MagicMock whenever the real package was missing. The cost of that became
+measurable: 191 tests passed for months against the stubs, and 19 of them
+failed the moment they first met real Home Assistant, because two helpers had
+mocked ``hass.config.path`` as single-argument while the real ``Config.path``
+takes ``*args``. Stubs agree with whatever the test assumed, so they cannot
+detect API drift — which is the main thing a custom integration's tests are
+for. Failing loudly here is the fix.
+"""
+from __future__ import annotations
+
 import sys
-from unittest.mock import MagicMock
-from datetime import datetime, timezone
 
-# Build lightweight stub for homeassistant module hierarchy if homeassistant is not installed
 try:
-    import homeassistant
-except ImportError:
-    ha_mock = MagicMock()
-    
-    # Setup datetime util mock
-    dt_util_mock = MagicMock()
-    dt_util_mock.now.side_effect = lambda: datetime.now(timezone.utc)
-    dt_util_mock.parse_datetime.side_effect = lambda s: datetime.fromisoformat(s) if s else None
-    dt_util_mock.as_utc.side_effect = lambda d: d.replace(tzinfo=timezone.utc) if d else None
+    import homeassistant  # noqa: F401
+    from homeassistant.const import __version__ as HA_VERSION
+except ImportError as exc:  # pragma: no cover - environment problem, not a test
+    raise RuntimeError(
+        "Home Assistant is not installed in this interpreter, so these tests "
+        "cannot verify anything about Home Assistant's API.\n\n"
+        "Home Assistant 2026.3.0 and later require Python 3.14.2+. Create the "
+        "environment with:\n"
+        "    uv python install 3.14\n"
+        "    uv venv --python 3.14 .venv\n"
+        "    uv pip install --python .venv homeassistant pytest pytest-asyncio awesomeversion\n"
+    ) from exc
 
-    # Setup module stubs
-    sys.modules["homeassistant"] = ha_mock
-    sys.modules["homeassistant.components"] = ha_mock
-    sys.modules["homeassistant.components.persistent_notification"] = MagicMock(async_create=MagicMock())
-    sys.modules["homeassistant.config_entries"] = MagicMock(ConfigEntry=MagicMock)
-    sys.modules["homeassistant.core"] = MagicMock(HomeAssistant=MagicMock, ServiceCall=MagicMock)
-    sys.modules["homeassistant.helpers"] = MagicMock()
-    sys.modules["homeassistant.helpers.config_validation"] = MagicMock(
-        entity_id=MagicMock(),
-        multi_select=MagicMock(return_value=MagicMock()),
-    )
-    sys.modules["homeassistant.helpers.entity_platform"] = MagicMock()
-    sys.modules["homeassistant.helpers.entity_registry"] = MagicMock()
-    sys.modules["homeassistant.helpers.event"] = MagicMock()
-    sys.modules["homeassistant.helpers.typing"] = MagicMock()
-    sys.modules["homeassistant.loader"] = MagicMock()
-    sys.modules["homeassistant.helpers.issue_registry"] = MagicMock()
-    def _async_redact_data(data, to_redact):
-        if isinstance(data, dict):
-            return {
-                k: ("**REDACTED**" if k in to_redact else _async_redact_data(v, to_redact))
-                for k, v in data.items()
-            }
-        if isinstance(data, list):
-            return [_async_redact_data(v, to_redact) for v in data]
-        return data
 
-    class _NumberSelectorMode:
-        BOX = "box"
-        SLIDER = "slider"
-
-    sys.modules["homeassistant.util"] = MagicMock(dt=dt_util_mock)
-    sys.modules["homeassistant.components.diagnostics"] = MagicMock(async_redact_data=_async_redact_data)
-    sys.modules["homeassistant.components.sensor"] = MagicMock()
-    sys.modules["homeassistant.components.binary_sensor"] = MagicMock()
-    sys.modules["homeassistant.components.switch"] = MagicMock()
-    sys.modules["homeassistant.components.button"] = MagicMock()
-    sys.modules["homeassistant.components.select"] = MagicMock()
-    sys.modules["homeassistant.components.number"] = MagicMock()
-    class _DummySelector:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def __call__(self, data):
-            return data
-
-    sys.modules["homeassistant.helpers.selector"] = MagicMock(
-        EntitySelector=_DummySelector,
-        EntitySelectorConfig=_DummySelector,
-        NumberSelector=_DummySelector,
-        NumberSelectorConfig=_DummySelector,
-        NumberSelectorMode=_NumberSelectorMode,
-        TimeSelector=_DummySelector,
-        TimeSelectorConfig=_DummySelector,
+def pytest_report_header(config) -> str:
+    """Say which Home Assistant the suite actually ran against."""
+    return (
+        f"home assistant: {HA_VERSION} | "
+        f"python: {sys.version.split()[0]}"
     )

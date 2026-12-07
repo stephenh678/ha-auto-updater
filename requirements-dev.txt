@@ -1,0 +1,19 @@
+# Test environment for HA Auto Updater.
+#
+# Home Assistant 2026.3.0+ requires Python 3.14.2 or newer, so build the venv
+# with an interpreter that new:
+#
+#     uv python install 3.14
+#     uv venv --python 3.14 .venv
+#     uv pip install --python .venv -r requirements-dev.txt
+#
+# Keep this list minimal. pytest-homeassistant-custom-component is deliberately
+# NOT used: it pins Home Assistant to an older release than this integration
+# targets, and its time patching imports homeassistant.runner, which imports
+# fcntl and therefore cannot load on Windows. Anything that pulls in httpx as a
+# pytest plugin (respx, requests-mock) must also stay out: Home Assistant
+# aliases httpx at import time and raises if httpx was imported first.
+homeassistant==2026.12.0
+pytest
+pytest-asyncio
+awesomeversion
