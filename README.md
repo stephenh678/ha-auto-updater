@@ -8,7 +8,7 @@
 
 A custom Home Assistant integration that automatically installs available updates on a schedule — with backup protection, pre-flight disk space guards, granular category switches, auto-quarantine, custom event hooks, and full dashboard control.
 
-> **Version:** 1.5.2 | **Requires:** Home Assistant 2024.11 or newer (also supports the Marketplace that replaced HACS in 2026.11)
+> **Version:** 2.0.0 | **Requires:** Home Assistant 2024.11 or newer (also supports the Marketplace that replaced HACS in 2026.11)
 
 ---
 
@@ -53,6 +53,9 @@ Home Assistant surfaces updates but won't install them for you. **HA Auto Update
 - **Quiet hours** — no automatic runs between two times you choose, even across midnight
 - **Repairs integration** — quarantined updates and repeatedly failing backups appear under Settings → System → Repairs
 - **Rich sensors** — pending count, failed count, last-run status/duration/count, next run, history, and binary sensor
+- **Says why it didn't run** — the last-run-status sensor carries the blockers in its attributes, so "why didn't it run at 02:00?" is answerable from a dashboard
+- **Reacts to updates as they appear** — update entities are watched, not polled, so a new update reaches the sensor in seconds rather than up to half an hour
+- **Settings in their own store** — changing a setting no longer rewrites the config entry, which removes the reload race it could cause
 
 ---
 

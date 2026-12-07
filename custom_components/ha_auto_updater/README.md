@@ -2,7 +2,7 @@
 
 A custom Home Assistant integration that automatically installs available updates on a schedule, with notifications, backup protection, pre-flight safety guards, auto-quarantine, event bus hooks, and full dashboard control.
 
-> **Version:** 1.5.2 | **Requires:** Home Assistant 2024.11 or newer
+> **Version:** 2.0.0 | **Requires:** Home Assistant 2024.11 or newer
 
 ---
 
@@ -44,6 +44,17 @@ A custom Home Assistant integration that automatically installs available update
 | Installation method | HACS or Manual (custom component) |
 | HACS | Compatible, optional |
 | External dependencies | `awesomeversion` (built into Home Assistant) |
+
+---
+
+## Upgrading to 2.0.0
+
+Nothing to do: install it and restart. Your settings are migrated out of the config entry into `ha_auto_updater_settings.json` on first load, and every entity id, service, event and history entry is unchanged.
+
+Two things are worth knowing:
+
+- **The migration cannot refuse to load.** This integration is what installs updates, so a version of it that would not start is a version that cannot be rolled back by the thing that performs rollbacks. If the migration fails, 2.0.0 loads anyway on the settings it can read and raises a repair under **Settings → System → Repairs** telling you what it could not move.
+- **Rolling back works.** 1.x read its settings from the config entry, and 2.0.0 leaves that copy exactly as it was. Going back to 1.5.2 finds the configuration it left behind. Settings changed *while* 2.0.0 was running live only in the new file, so a rollback loses those — not the rest.
 
 ---
 
@@ -121,7 +132,7 @@ All options can be changed anytime via **Settings → Devices & Services → HA 
 | `sensor.ha_auto_updater_auto_updater_next_run` | Timestamp of the next scheduled run |
 | `sensor.ha_auto_updater_auto_updater_last_run_count` | Number of updates installed on last run |
 | `sensor.ha_auto_updater_auto_updater_last_run_duration` | Duration of last run in seconds |
-| `sensor.ha_auto_updater_auto_updater_last_run_status` | Status: `Running`, `Success`, `Success (deferred)`, `Partial failure`, `All failed`, `No updates`, `Interrupted`, `Aborted (Low Storage)`, `Aborted (Safe Mode)`, `Aborted (Backup Failed)`, `Aborted (Backup Timeout)`, `Aborted (Cancelled)`, `Skipped (Blocked)`, `Skipped (from notification)`, `Snoozed (from notification)`, `Aborted`, or `Never run`. |
+| `sensor.ha_auto_updater_auto_updater_last_run_status` | Attributes: `blocked`, `blocked_reasons`, `blockers`, `advisories`, `last_run_blockers` — see [Why a run did not happen](#why-a-run-did-not-happen). Status: `Running`, `Success`, `Success (deferred)`, `Partial failure`, `All failed`, `No updates`, `Interrupted`, `Aborted (Low Storage)`, `Aborted (Safe Mode)`, `Aborted (Backup Failed)`, `Aborted (Backup Timeout)`, `Aborted (Cancelled)`, `Skipped (Blocked)`, `Skipped (from notification)`, `Snoozed (from notification)`, `Aborted`, or `Never run`. |
 | `sensor.ha_auto_updater_auto_updater_history` | Last 10 run logs in `recent_runs` attribute |
 
 ### Binary Sensors, Selects, Numbers & Buttons
@@ -249,6 +260,37 @@ Two problems are raised under **Settings → System → Repairs**:
 
 ---
 
+### Why a run did not happen
+
+`sensor.ha_auto_updater_auto_updater_last_run_status` tells you *what* happened. Its attributes tell you *why*:
+
+| Attribute | Contents |
+|-----------|----------|
+| `blocked` | `true` while anything would stop a run right now |
+| `blocked_reasons` | Just the reason codes, for an automation template: `disabled`, `safe_mode`, `low_disk_space`, `blocking_entity`, `quiet_hours` |
+| `blockers` | One entry per reason, each with a `detail` sentence, any numbers behind it (`free_gb`, `minimum_gb`, `entity_id`) and `automatic_runs_only` — `true` for the ones a manual run ignores |
+| `advisories` | Things that did **not** stop the run but you should know. `disk_check_unavailable` means free space could not be measured, so the minimum was not enforced — the guard fails open on purpose, and this is how it says so |
+| `last_run_blockers` | What held back the most recent scheduled run, which may no longer apply (quiet hours, typically) |
+
+A template that explains a quiet evening:
+
+```jinja
+{% set b = state_attr('sensor.ha_auto_updater_auto_updater_last_run_status', 'blockers') %}
+{{ b | map(attribute='detail') | join(' ') if b else 'Nothing is holding updates back.' }}
+```
+
+The same data, plus what would install, is in the `dry_run` service response and behind the **Preview next run** button.
+
+---
+
+### How updates are noticed
+
+The pending sensor is driven by the update entities themselves: every `update.*` entity is subscribed to, and the set is recomputed whenever the entity registry changes and after every scan, so an integration installed later is picked up too. A burst of changes — a restart, an integration reload — is collapsed into one scan a couple of seconds later, and nothing is scanned while a run is installing, since the installs flip those states themselves.
+
+A 30-minute timer still runs underneath as a net. Before 2.0.0 it was the only thing refreshing the sensor, so an update that appeared just after a scan went unreported for up to half an hour.
+
+---
+
 ## System Updates, Interrupted Runs & Verification
 
 Core, OS and Supervisor updates restart Home Assistant (or the host) part-way through installing, so they are handled differently from apps, HACS and firmware:
@@ -256,7 +298,7 @@ Core, OS and Supervisor updates restart Home Assistant (or the host) part-way th
 - **Recognised by the entity registry.** Core, OS and Supervisor update entities are identified by their registry unique ID, so they are handled correctly whether their entity IDs end in `_update` (current HA), predate that naming, or were renamed.
 - **Installed last, one per run.** System updates are sorted to the end of the queue. As soon as one is triggered, the remaining updates are **deferred** and a follow-up pass runs automatically about 10 minutes later (or 10 minutes after HA comes back up). The follow-up pass skips the backup and the pre-update notice, since both already happened.
 - **Outcome is verified, not assumed.** A system install is triggered non-blocking, watched for a few minutes, and then listed as *pending verification*. On the next background scan the entity's `installed_version` is checked: a matching version becomes a success entry in history, an unchanged one becomes a failure (and counts toward auto-quarantine). Until then it is not reported as a success.
-- **Interrupted runs are reconstructed.** A run marker (`ha_auto_updater_run.json`) is written before each install. If HA restarts mid-run, the next startup writes a history entry from it (`Interrupted` status), verifies whatever was mid-install by entity state, and schedules the follow-up pass for anything not yet attempted.
+- **Interrupted runs are recovered from a recorded phase.** The run record (`ha_auto_updater_run.json`) is written before the backup — not after it — and carries the phase the run is in: `planned`, `backing_up`, `waiting`, `installing`, `verifying`, `restarting`, `done`. Each phase is written *before* the work it names, so the file always describes the step that may have been cut off. On startup, a run interrupted before anything was installed is discarded and simply runs again; one interrupted during or after an install is written to history (`Interrupted` status), whatever was mid-install is verified by entity state, and the follow-up pass is scheduled for anything not yet attempted. A record written by 1.x has no phase and is always recovered, never discarded.
 - **Reloading the integration cancels a run cleanly.** A run waiting in the pre-update delay, a stagger delay or a retry wait is cancelled on unload and its partial results are saved (`Aborted (Cancelled)`).
 
 History entries record both titles (for display) and entity ids (`updated_entities`, `failed_entities`), so auto-quarantine keys on the entity rather than the title. Two devices that share a title no longer share a failure count.
@@ -303,7 +345,8 @@ The integration keeps its own state in small JSON files in the Home Assistant co
 | File | Contents |
 |------|----------|
 | `ha_auto_updater_history.json` | Last 50 entries (feeds the history sensor, weekly digest and failure counting). Consecutive runs that found nothing share one entry, so hourly runs do not push out real ones |
-| `ha_auto_updater_run.json` | Run currently in progress, system updates awaiting verification, and updates deferred to the follow-up pass. Removed automatically when nothing is outstanding. |
+| `ha_auto_updater_run.json` | Run currently in progress — including the **phase** it reached — system updates awaiting verification, and updates deferred to the follow-up pass. Removed automatically when nothing is outstanding. |
+| `ha_auto_updater_settings.json` | Your settings. From 2.0.0 these live here rather than on the config entry; deleting the file restores the values the entry was created with |
 | `ha_auto_updater_snooze.json` | Per-entity snooze expiry timestamps (manual snoozes and auto-quarantine) |
 | `ha_auto_updater_backups.json` | Pre-update backups the integration created, for auto-purge, backups that finished after a run stopped waiting for them, and the count of consecutive backup failures |
 | `ha_auto_updater_skipped.json` | Versions you skipped with `skip_version` |
@@ -319,6 +362,8 @@ custom_components/ha_auto_updater/
 ├── __init__.py          # Integration setup and unload
 ├── manifest.json        # Integration metadata and version
 ├── const.py             # Constants and default values
+├── planning.py          # Pure decision core — what to install and why not (no HA imports)
+├── settings.py          # The settings store and its defaults
 ├── config_flow.py       # Setup and options UI flow
 ├── coordinator.py       # Core update logic and scheduling
 ├── diagnostics.py       # Native Home Assistant diagnostics platform
