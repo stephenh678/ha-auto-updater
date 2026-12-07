@@ -7,8 +7,8 @@ from homeassistant.components.persistent_notification import async_create
 from homeassistant.util import dt as dt_util
 
 from .const import (
-    NO_UPDATES_NOTE,
     MAX_HISTORY_ENTRIES,
+    NO_UPDATES_NOTE,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -107,8 +107,8 @@ class HistoryMixin:
                         rows = "\n".join(f"- {u}" for u in updated)
                         async_create(
                             self.hass,
-                            "**Successfully updated ({}):**\n{}\n\n"
-                            "*(Restored after restart)*".format(len(updated), rows),
+                            f"**Successfully updated ({len(updated)}):**\n{rows}\n\n"
+                            "*(Restored after restart)*",
                             title="Auto Updater — Updates installed",
                             notification_id="ha_auto_updater_success",
                         )
@@ -116,8 +116,8 @@ class HistoryMixin:
                         rows = "\n".join(f"- {n}" for n in failed)
                         async_create(
                             self.hass,
-                            "**Failed to update ({}):**\n{}\n\nCheck logs for details.\n\n"
-                            "*(Restored after restart)*".format(len(failed), rows),
+                            f"**Failed to update ({len(failed)}):**\n{rows}\n\nCheck logs for details.\n\n"
+                            "*(Restored after restart)*",
                             title="Auto Updater — Update failures",
                             notification_id="ha_auto_updater_failure",
                         )

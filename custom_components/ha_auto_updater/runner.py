@@ -11,16 +11,12 @@ from .const import (
     ACTION_INSTALL_NOW,
     ACTION_SKIP_RUN,
     ACTION_SNOOZE,
-    CONF_HEALTH_CHECK,
-    DEFAULT_HEALTH_CHECK,
-    ISSUE_MARKETPLACE_WARNING,
-    ISSUE_QUARANTINED_PREFIX,
-    MARKETPLACE_WARNING_KEY,
     BACKUP_TIMEOUT_SECONDS,
     CONF_ABORT_ON_BACKUP_FAILURE,
     CONF_AUTO_QUARANTINE,
     CONF_AUTO_RESTART,
     CONF_BACKUP_BEFORE_UPDATE,
+    CONF_HEALTH_CHECK,
     CONF_MIN_DISK_SPACE_GB,
     CONF_NOTIFY_FAILURE,
     CONF_NOTIFY_ON_NEW_UPDATES,
@@ -33,6 +29,7 @@ from .const import (
     DEFAULT_AUTO_QUARANTINE,
     DEFAULT_AUTO_RESTART,
     DEFAULT_BACKUP_BEFORE_UPDATE,
+    DEFAULT_HEALTH_CHECK,
     DEFAULT_MIN_DISK_SPACE_GB,
     DEFAULT_NOTIFY_FAILURE,
     DEFAULT_NOTIFY_ON_NEW_UPDATES,
@@ -43,16 +40,20 @@ from .const import (
     DEFAULT_STAGGER_DELAY,
     DEFAULT_WEEKLY_DIGEST,
     EVENT_ITEM_COMPLETE,
-    EVENT_RUN_FINISHED,
     EVENT_RUN_COMPLETE,
-    NO_UPDATES_NOTE,
+    EVENT_RUN_FINISHED,
     EVENT_UPDATE_START,
     FAILURE_ESCALATION_THRESHOLD,
     INSTALL_SETTLE_SECONDS,
-    VERIFY_GRACE_SECONDS,
+    ISSUE_MARKETPLACE_WARNING,
+    ISSUE_QUARANTINED_PREFIX,
+    MARKETPLACE_WARNING_KEY,
+    NO_UPDATES_NOTE,
     SYSTEM_UPDATE_POLL_SECONDS,
     SYSTEM_UPDATE_WATCH_SECONDS,
+    VERIFY_GRACE_SECONDS,
 )
+from .planning import InstallOutcome
 from .util import describe_error, entity_title
 
 _LOGGER = logging.getLogger(__name__)
@@ -125,9 +126,7 @@ class RunnerMixin:
             _LOGGER.info("Auto Updater: %d new update(s) detected.", new_count)
             self._send_push_notification(
                 "New Updates Available",
-                "{} new update(s) available — {} total pending.".format(
-                    new_count, self.pending_count
-                ),
+                f"{new_count} new update(s) available — {self.pending_count} total pending.",
             )
         self._previous_pending_count = self.pending_count
 
@@ -228,9 +227,7 @@ class RunnerMixin:
                 )
                 self._send_status_notification(
                     "Storage Warning — Update Aborted",
-                    "Available disk space ({:.2f} GB) is below the configured minimum ({:.2f} GB). Update for {} aborted.".format(
-                        free_gb, min_disk_gb, entity_id
-                    ),
+                    f"Available disk space ({free_gb:.2f} GB) is below the configured minimum ({min_disk_gb:.2f} GB). Update for {entity_id} aborted.",
                     notification_id="ha_auto_updater_low_storage",
                 )
                 return False
@@ -257,14 +254,14 @@ class RunnerMixin:
             if backup_enabled:
                 _LOGGER.info("Auto Updater: creating backup before manual update of %s…", entity_id)
                 outcome = await self._async_take_pre_update_backup(
-                    "A backup is being created before installing update for {}.".format(title),
+                    f"A backup is being created before installing update for {title}.",
                     {"entity_id": entity_id},
                 )
                 if outcome == "ok":
                     _LOGGER.info("Auto Updater: backup completed successfully.")
                     self._send_status_notification(
                         "Backup complete",
-                        "Backup created successfully. Installing update for {} now.".format(title),
+                        f"Backup created successfully. Installing update for {title} now.",
                         notification_id="ha_auto_updater_backup_done",
                     )
                 else:
@@ -276,10 +273,8 @@ class RunnerMixin:
                         )
                         self._send_status_notification(
                             "Backup Timed Out — Update Aborted",
-                            "The pre-update backup did not finish within {} minutes and may still be running. "
-                            "Update of {} aborted; try again once the backup completes.".format(
-                                BACKUP_TIMEOUT_SECONDS // 60, title
-                            ),
+                            f"The pre-update backup did not finish within {BACKUP_TIMEOUT_SECONDS // 60} minutes and may still be running. "
+                            f"Update of {title} aborted; try again once the backup completes.",
                             notification_id="ha_auto_updater_backup_failed",
                         )
                         return False
@@ -290,7 +285,7 @@ class RunnerMixin:
                         )
                         self._send_status_notification(
                             "Backup Failed — Update Aborted",
-                            "Pre-update backup failed. Update of {} aborted due to strict backup requirement.".format(title),
+                            f"Pre-update backup failed. Update of {title} aborted due to strict backup requirement.",
                             notification_id="ha_auto_updater_backup_failed",
                         )
                         return False
@@ -298,6 +293,18 @@ class RunnerMixin:
 
             self._dismiss_notification("ha_auto_updater_backup_done")
             retry_delay = int(self.options.get(CONF_RETRY_DELAY, DEFAULT_RETRY_DELAY))
+
+            # A health check only makes sense where the thing is expected to
+            # come back on its own: not for a system update, not where HA
+            # itself restarts. Before 2.0.0 only the run loop did this, so a
+            # manual install of exactly the same update went unchecked.
+            health_snapshot: dict[str, str] = {}
+            if (
+                self.options.get(CONF_HEALTH_CHECK, DEFAULT_HEALTH_CHECK)
+                and not is_system_update
+                and not restart_required
+            ):
+                health_snapshot = self._health_snapshot(entity_id)
 
             # --- Install with retry ---
             if is_system_update:
@@ -319,11 +326,11 @@ class RunnerMixin:
             outcome, error = await self._install_with_retry(
                 entity_id, title, latest, is_system_update, retry_delay
             )
-            if is_system_update and outcome != "pending":
+            if is_system_update and outcome != InstallOutcome.PENDING:
                 # A pending outcome clears the marker once it is on the verification list.
                 await self._save_run_state(None)
-            success = outcome != "failed"
-            pending = outcome == "pending"
+            success = outcome != InstallOutcome.FAILED
+            pending = outcome == InstallOutcome.PENDING
             self.hass.bus.async_fire(
                 EVENT_ITEM_COMPLETE,
                 {
@@ -339,8 +346,8 @@ class RunnerMixin:
                 )
                 self._send_status_notification(
                     "Update triggered",
-                    "{} {} → {} has been handed to the Supervisor. Home Assistant may restart; "
-                    "the result is confirmed on the next scan.".format(title, installed, latest),
+                    f"{title} {installed} → {latest} has been handed to the Supervisor. Home Assistant may restart; "
+                    "the result is confirmed on the next scan.",
                     notification_id="ha_auto_updater_pending_verification",
                 )
             elif success:
@@ -355,6 +362,15 @@ class RunnerMixin:
             }
             if error:
                 item["error"] = error
+
+            if success and not pending and health_snapshot:
+                unhealthy = await self._async_health_check(health_snapshot)
+                if unhealthy:
+                    item["unhealthy"] = unhealthy
+                    _LOGGER.warning(
+                        "Auto Updater: %s installed, but these did not recover: %s",
+                        title, ", ".join(unhealthy),
+                    )
 
             if success and pending:
                 triggered = {**item, "triggered_at": run_time.isoformat()}
@@ -425,7 +441,7 @@ class RunnerMixin:
             await self._async_record_no_updates(run_start)
             return
 
-        titles = [entity_title(e) for e in available]
+        titles = [c.title for c in available]
         _LOGGER.info("Auto Updater: %d update(s) available — %s", len(available), titles)
         self.hass.bus.async_fire(
             EVENT_UPDATE_START,
@@ -468,9 +484,7 @@ class RunnerMixin:
             )
             self._send_status_notification(
                 "Storage Warning — Run Aborted",
-                "Available disk space ({:.2f} GB) is below the configured minimum ({:.2f} GB). Update run aborted.".format(
-                    free_gb, min_disk_gb
-                ),
+                f"Available disk space ({free_gb:.2f} GB) is below the configured minimum ({min_disk_gb:.2f} GB). Update run aborted.",
                 notification_id="ha_auto_updater_low_storage",
             )
             self.last_run_status = "Aborted (Low Storage)"
@@ -560,10 +574,8 @@ class RunnerMixin:
             )
             self._send_status_notification(
                 "Backup Timed Out — Run Aborted",
-                "The pre-update backup did not finish within {} minutes and may still be running. "
-                "Update run aborted; updates will be retried on the next run.".format(
-                    BACKUP_TIMEOUT_SECONDS // 60
-                ),
+                f"The pre-update backup did not finish within {BACKUP_TIMEOUT_SECONDS // 60} minutes and may still be running. "
+                "Update run aborted; updates will be retried on the next run.",
                 notification_id="ha_auto_updater_backup_failed",
             )
             self.last_run = dt_util.now()
@@ -708,9 +720,9 @@ class RunnerMixin:
         self._deferred = []  # this run supersedes any queued follow-up
         await self._save_run_state(run_marker)
 
-        for i, entity in enumerate(available):
-            entity_id = entity.entity_id
-            needs_restart = self._needs_restart(entity_id, entity.attributes)
+        for i, candidate in enumerate(available):
+            entity_id = candidate.entity_id
+            needs_restart = self._needs_restart(entity_id, None)
             restart_required_map[entity_id] = needs_restart
 
             # Stagger delay before each update (except the first)
@@ -719,24 +731,24 @@ class RunnerMixin:
                 await asyncio.sleep(stagger_delay)
 
             outcome, item, is_system_update = await self._async_install_one(
-                entity, needs_restart, retry_delay, run_marker
+                candidate, needs_restart, retry_delay, run_marker
             )
 
-            if outcome == "skipped":
+            if outcome == InstallOutcome.SKIPPED:
                 continue
-            if outcome == "success":
+            if outcome == InstallOutcome.SUCCESS:
                 updated_items.append(item)
                 run_marker["updated"].append(item)
                 if item.get("unhealthy"):
                     unhealthy_items.append(item)
-            elif outcome == "pending":
+            elif outcome == InstallOutcome.PENDING:
                 triggered_items.append(item)
                 run_marker["triggered"].append(item)
             else:
                 failed_items.append(item)
                 run_marker["failed"].append(item)
 
-            if is_system_update and outcome != "failed":
+            if is_system_update and outcome != InstallOutcome.FAILED:
                 system_updates_triggered = True
                 _LOGGER.info(
                     "Auto Updater: %s is a system-level update — HA or the Supervisor "
@@ -761,7 +773,7 @@ class RunnerMixin:
         }
 
     async def _async_install_one(
-        self, entity, needs_restart: bool, retry_delay: int, run_marker: dict
+        self, candidate, needs_restart: bool, retry_delay: int, run_marker: dict
     ) -> tuple[str, dict, bool]:
         """Install one queued update.
 
@@ -771,22 +783,21 @@ class RunnerMixin:
         record; this keeps the run marker's "current" field pointed at the
         install in flight, so a restart part-way through names what it cut off.
         """
-        entity_id = entity.entity_id
-        attrs = entity.attributes
-        title = entity_title(entity)
-        installed = attrs.get("installed_version", "?")
-        latest = attrs.get("latest_version", "?")
+        entity_id = candidate.entity_id
+        title = candidate.title
+        installed = candidate.from_version
+        latest = candidate.to_version
         item = {
             "entity_id": entity_id, "title": title,
             "from": installed, "to": latest,
-            "release_url": attrs.get("release_url"),
+            "release_url": candidate.release_url,
         }
 
         # Re-check state — entity may have been updated since the initial scan
         current_state = self.hass.states.get(entity_id)
         if current_state is None or current_state.state != "on":
             _LOGGER.info("Auto Updater: skipping %s — already up to date.", title)
-            return "skipped", item, False
+            return InstallOutcome.SKIPPED, item, False
 
         is_system_update = self._is_system_update(entity_id)
 
@@ -808,7 +819,7 @@ class RunnerMixin:
         )
         run_marker["current"] = None
 
-        if outcome == "success":
+        if outcome == InstallOutcome.SUCCESS:
             self._fire_item_complete(item, success=True)
             _LOGGER.info("Auto Updater: ✓ %s  %s → %s", title, installed, latest)
             if health_snapshot:
@@ -819,7 +830,7 @@ class RunnerMixin:
                         "Auto Updater: %s installed, but these did not recover: %s",
                         title, ", ".join(unhealthy),
                     )
-        elif outcome == "pending":
+        elif outcome == InstallOutcome.PENDING:
             item["triggered_at"] = dt_util.now().isoformat()
             self._fire_item_complete(item, success=True, pending_verification=True)
             _LOGGER.info(
@@ -919,7 +930,7 @@ class RunnerMixin:
             self._send_success_notification(updated_items)
             self._send_push_notification(
                 "Updates Installed",
-                "{} update(s) installed successfully.".format(len(updated_items)),
+                f"{len(updated_items)} update(s) installed successfully.",
             )
 
         if results["unhealthy"]:
@@ -1045,7 +1056,7 @@ class RunnerMixin:
                         "Auto Updater: %s is already at %s — counting the install as done.",
                         title, latest,
                     )
-                    return "success", None
+                    return InstallOutcome.SUCCESS, None
                 if self._is_marketplace_warning(exc):
                     self._raise_marketplace_warning_issue()
                     _LOGGER.error(
@@ -1053,7 +1064,7 @@ class RunnerMixin:
                         "before anything can install. Open Settings → Marketplace once.",
                         title,
                     )
-                    return "failed", describe_error(exc)
+                    return InstallOutcome.FAILED, describe_error(exc)
                 if attempt == 0:
                     _LOGGER.warning(
                         "Auto Updater: attempt 1 failed for %s — %s  Retrying in %ds…",
@@ -1066,18 +1077,18 @@ class RunnerMixin:
                         _LOGGER.info(
                             "Auto Updater: %s finished installing after the call timed out.", title
                         )
-                        return "success", None
+                        return InstallOutcome.SUCCESS, None
                     await asyncio.sleep(retry_delay)
                     continue
                 _LOGGER.error("Auto Updater: ✗ %s failed after retry — %s", title, exc)
-                return "failed", describe_error(exc)
+                return InstallOutcome.FAILED, describe_error(exc)
             if is_system_update:
                 # Non-blocking call reports nothing — watch the entity to see
                 # whether the install actually started.
                 return await self._watch_system_update(entity_id, latest), None
             self._clear_issue(ISSUE_MARKETPLACE_WARNING)
-            return "success", None
-        return "failed", None
+            return InstallOutcome.SUCCESS, None
+        return InstallOutcome.FAILED, None
 
     def _already_installed(self, entity_id: str, latest: str) -> bool:
         """True when the entity already reports the version we were installing.

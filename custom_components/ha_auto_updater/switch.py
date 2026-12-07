@@ -9,11 +9,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
-    CONF_ACTIONABLE_NOTIFICATIONS,
-    CONF_HEALTH_CHECK,
-    DEFAULT_HEALTH_CHECK,
-    DEFAULT_ACTIONABLE_NOTIFICATIONS,
     CONF_ABORT_ON_BACKUP_FAILURE,
+    CONF_ACTIONABLE_NOTIFICATIONS,
     CONF_AUTO_QUARANTINE,
     CONF_AUTO_RESTART,
     CONF_BACKUP_BEFORE_UPDATE,
@@ -21,6 +18,7 @@ from .const import (
     CONF_BACKUP_KEEP_DAYS,
     CONF_DEBUG,
     CONF_ENABLED,
+    CONF_HEALTH_CHECK,
     CONF_NOTIFY_FAILURE,
     CONF_NOTIFY_ON_NEW_UPDATES,
     CONF_NOTIFY_SUCCESS,
@@ -32,6 +30,7 @@ from .const import (
     CONF_WEEKLY_DIGEST,
     DATA_COORDINATOR,
     DEFAULT_ABORT_ON_BACKUP_FAILURE,
+    DEFAULT_ACTIONABLE_NOTIFICATIONS,
     DEFAULT_AUTO_QUARANTINE,
     DEFAULT_AUTO_RESTART,
     DEFAULT_BACKUP_BEFORE_UPDATE,
@@ -39,6 +38,7 @@ from .const import (
     DEFAULT_BACKUP_KEEP_DAYS,
     DEFAULT_DEBUG,
     DEFAULT_ENABLED,
+    DEFAULT_HEALTH_CHECK,
     DEFAULT_NOTIFY_FAILURE,
     DEFAULT_NOTIFY_ON_NEW_UPDATES,
     DEFAULT_NOTIFY_SUCCESS,
@@ -135,7 +135,7 @@ class _FeatureSwitch(SwitchEntity):
         await self._on_changed(value)
         self.async_write_ha_state()
 
-    async def _on_changed(self, value: bool) -> None:  # noqa: ARG002
+    async def _on_changed(self, value: bool) -> None:
         """Override to add side effects when the value changes."""
 
 

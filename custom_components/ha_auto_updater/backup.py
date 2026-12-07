@@ -8,14 +8,14 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     BACKUP_FAILURE_ISSUE_THRESHOLD,
-    EVENT_BACKUP_COMPLETE,
-    EVENT_BACKUP_START,
-    ISSUE_BACKUP_FAILING,
     BACKUP_TIMEOUT_SECONDS,
     CONF_BACKUP_CLEANUP,
     CONF_BACKUP_KEEP_DAYS,
     DEFAULT_BACKUP_CLEANUP,
     DEFAULT_BACKUP_KEEP_DAYS,
+    EVENT_BACKUP_COMPLETE,
+    EVENT_BACKUP_START,
+    ISSUE_BACKUP_FAILING,
     UNRECORDED_BACKUP_DAYS,
 )
 
@@ -220,7 +220,7 @@ class BackupMixin:
                 password=None,
             )
         except (TypeError, AttributeError) as exc:
-            raise NotImplementedError("backup manager API differs: {}".format(exc)) from exc
+            raise NotImplementedError(f"backup manager API differs: {exc}") from exc
         await asyncio.shield(job)
         # async_create_backup awaits completion on current HA, but guard against
         # a version that only initiates: wait until the manager is idle or the

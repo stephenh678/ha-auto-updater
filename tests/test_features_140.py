@@ -114,7 +114,9 @@ class TestReleaseCooldown(unittest.TestCase):
         old = datetime.now(timezone.utc) - timedelta(days=4)
         coord._seen_versions["update.a"]["first_seen"] = old.isoformat()
         available, skipped = coord._classify_updates()
-        self.assertEqual(available, [a])
+        # Classification hands back planning.UpdateCandidate snapshots now,
+        # not the state objects themselves.
+        self.assertEqual([c.entity_id for c in available], ["update.a"])
         self.assertEqual(skipped, [])
 
     def test_cooldown_off_by_default(self):
@@ -123,7 +125,9 @@ class TestReleaseCooldown(unittest.TestCase):
         hass.states.async_all.return_value = [a]
         coord._get_update_source = MagicMock(return_value="App")
         coord._track_versions()
-        self.assertEqual(coord._classify_updates()[0], [a])
+        self.assertEqual(
+            [c.entity_id for c in coord._classify_updates()[0]], ["update.a"]
+        )
 
     def test_scan_exposes_cooling_down_updates(self):
         coord, hass = _make_coord({CONF_MIN_RELEASE_AGE_DAYS: 2})

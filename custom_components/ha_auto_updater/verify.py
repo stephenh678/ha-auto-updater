@@ -255,9 +255,7 @@ class VerifyMixin:
         bad: list[str] = []
         for eid, before in snapshot.items():
             state = self.hass.states.get(eid)
-            if state is None or state.state == "unavailable":
-                bad.append(eid)
-            elif (
+            if state is None or state.state == "unavailable" or (
                 eid.startswith("binary_sensor.")
                 and state.attributes.get("device_class") == "running"
                 and before == "on"

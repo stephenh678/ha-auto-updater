@@ -7,14 +7,17 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_BLOCKING_ENTITIES,
-    CONF_QUIET_START,
-    CONF_QUIET_END,
+    CONF_MIN_DISK_SPACE_GB,
     CONF_MIN_RELEASE_AGE_DAYS,
+    CONF_QUIET_END,
+    CONF_QUIET_START,
     DEFAULT_BLOCKING_ENTITIES,
+    DEFAULT_MIN_DISK_SPACE_GB,
     DEFAULT_MIN_RELEASE_AGE_DAYS,
-    ISSUE_QUARANTINED_PREFIX,
     DEFAULT_SNOOZE_DAYS,
+    ISSUE_QUARANTINED_PREFIX,
 )
+from .planning import Decision, in_quiet_hours, quiet_hours_text, quiet_window
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -24,7 +27,9 @@ class PoliciesMixin:
 
     def _min_release_age_days(self) -> int:
         try:
-            return max(0, int(float(self.options.get(CONF_MIN_RELEASE_AGE_DAYS, DEFAULT_MIN_RELEASE_AGE_DAYS))))
+            return max(0, int(float(
+                self.options.get(CONF_MIN_RELEASE_AGE_DAYS, DEFAULT_MIN_RELEASE_AGE_DAYS)
+            )))
         except (TypeError, ValueError):
             return 0
 
@@ -95,38 +100,100 @@ class PoliciesMixin:
                 })
         return blockers
 
-    def _quiet_window(self) -> tuple[tuple[int, int], tuple[int, int]] | None:
-        """The configured quiet hours as ((h, m), (h, m)), or None when off or invalid."""
-        def parse(value):
-            try:
-                parts = str(value).split(":")
-                h, m = int(parts[0]), int(parts[1])
-            except (ValueError, IndexError):
-                return None
-            return (h, m) if 0 <= h < 24 and 0 <= m < 60 else None
-
-        start = parse(self.options.get(CONF_QUIET_START))
-        end = parse(self.options.get(CONF_QUIET_END))
-        if start is None or end is None or start == end:
-            return None
-        return start, end
+    def _quiet_window(self):
+        """The configured quiet hours as ((h, m), (h, m)), or None when off/invalid."""
+        return quiet_window(
+            self.options.get(CONF_QUIET_START), self.options.get(CONF_QUIET_END)
+        )
 
     def _in_quiet_hours(self, now: datetime | None = None) -> bool:
-        """True while the clock is inside the quiet window (which may cross midnight)."""
-        window = self._quiet_window()
-        if window is None:
-            return False
-        (sh, sm), (eh, em) = window
-        now = now or dt_util.now()
-        minutes = now.hour * 60 + now.minute
-        start, end = sh * 60 + sm, eh * 60 + em
-        if start < end:
-            return start <= minutes < end
-        return minutes >= start or minutes < end
+        """True while the clock is inside the quiet window (may cross midnight)."""
+        return in_quiet_hours(self._quiet_window(), now or dt_util.now())
 
     def _quiet_hours_text(self) -> str:
-        (sh, sm), (eh, em) = self._quiet_window()
-        return "{:02d}:{:02d}–{:02d}:{:02d}".format(sh, sm, eh, em)
+        return quiet_hours_text(self._quiet_window())
+
+    def _run_blockers(self) -> list[tuple[Decision, bool]]:
+        """Everything currently standing in a run's way, as data.
+
+        Each entry is the blocking :class:`~.planning.Decision` and whether it
+        applies only to automatic runs. Before 2.0.0 these reasons existed as
+        bare booleans explained to the log, so "why didn't it run at 02:00?"
+        was answerable from nowhere the user could see; the dry run and the
+        last-run-status sensor both read this now.
+        """
+        out: list[tuple[Decision, bool]] = []
+
+        if not self.enabled:
+            out.append((
+                Decision.block(
+                    "disabled",
+                    "Automatic updates are turned off, so no scheduled run will happen.",
+                ),
+                True,
+            ))
+        if getattr(self.hass.config, "safe_mode", False):
+            out.append((
+                Decision.block("safe_mode", "Home Assistant is running in Safe Mode."),
+                False,
+            ))
+
+        min_disk_gb = float(
+            self.options.get(CONF_MIN_DISK_SPACE_GB, DEFAULT_MIN_DISK_SPACE_GB)
+        )
+        space_ok, free_gb = self._check_disk_space(min_disk_gb)
+        if not space_ok and free_gb is not None:
+            out.append((
+                Decision.block(
+                    "low_disk_space",
+                    f"Free disk space is {free_gb:.2f} GB, below the {min_disk_gb:.2f} GB minimum.",
+                    free_gb=round(free_gb, 2),
+                    minimum_gb=min_disk_gb,
+                ),
+                False,
+            ))
+
+        for b in self._active_blockers():
+            out.append((
+                Decision.block(
+                    "blocking_entity",
+                    "{} is on.".format(b["name"]),
+                    entity_id=b["entity_id"],
+                ),
+                True,
+            ))
+
+        if self._in_quiet_hours():
+            out.append((
+                Decision.block(
+                    "quiet_hours",
+                    f"Quiet hours ({self._quiet_hours_text()}) are in effect.",
+                ),
+                True,
+            ))
+        return out
+
+    def _run_advisories(self) -> list[dict]:
+        """Things worth telling the user that did not stop the run.
+
+        The free-space guard fails open, so a broken probe must not be silent:
+        without this it would read as "the guard passed".
+        """
+        out: list[dict] = []
+        min_disk_gb = float(
+            self.options.get(CONF_MIN_DISK_SPACE_GB, DEFAULT_MIN_DISK_SPACE_GB)
+        )
+        if min_disk_gb > 0:
+            _ok, free_gb = self._check_disk_space(min_disk_gb)
+            if free_gb is None:
+                out.append({
+                    "reason": "disk_check_unavailable",
+                    "detail": (
+                        "Free disk space could not be measured, so the "
+                        f"{min_disk_gb:.2f} GB minimum was not enforced."
+                    ),
+                })
+        return out
 
     def _skip_if_blocked(self) -> bool:
         """Skip an automatic run during quiet hours or while a blocking entity is on.
@@ -147,18 +214,23 @@ class PoliciesMixin:
             names = ", ".join(b["name"] for b in blockers)
             reasons.append("**{}** {} on".format(names, "is" if len(blockers) == 1 else "are"))
         if quiet:
-            reasons.append("quiet hours ({}) are in effect".format(self._quiet_hours_text()))
+            reasons.append(f"quiet hours ({self._quiet_hours_text()}) are in effect")
         why = " and ".join(reasons)
         _LOGGER.info("Auto Updater: skipping automatic run — %s.", why.replace("**", ""))
         self._send_status_notification(
             "Run Skipped",
-            "The automatic update run was skipped because {}. "
-            "Updates will be tried again on the next run.".format(why),
+            f"The automatic update run was skipped because {why}. "
+            "Updates will be tried again on the next run.",
             notification_id="ha_auto_updater_blocked",
         )
         self._blocked_notified = True
         self.last_run = dt_util.now()
         self.last_run_status = "Skipped (Blocked)" if blockers else "Skipped (Quiet hours)"
+        # Keep the reason as data too, so the sensor can say why rather than
+        # leaving the user to find it in the log.
+        self.last_run_blockers = [
+            d.as_dict() for d, _automatic_only in self._run_blockers() if not d
+        ]
         self._notify_listeners()
         return True
 
@@ -176,7 +248,7 @@ class PoliciesMixin:
         state = self.hass.states.get(entity_id)
         latest = state.attributes.get("latest_version") if state else None
         if not latest:
-            raise ValueError("{} has no pending version to skip.".format(entity_id))
+            raise ValueError(f"{entity_id} has no pending version to skip.")
         self._skipped_versions[entity_id] = str(latest)
         _LOGGER.info("Auto Updater: skipping version %s of %s.", latest, entity_id)
         await self._save_skipped_versions()

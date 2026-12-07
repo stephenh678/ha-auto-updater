@@ -18,11 +18,9 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
+from .backup import BackupMixin
+from .classify import ClassifyMixin
 from .const import (
-    SKIPPED_STATE_FILE,
-    ISSUE_QUARANTINED_PREFIX,
-    MOBILE_ACTION_EVENT,
-    SEEN_STATE_FILE,
     BACKUP_STATE_FILE,
     CONF_DAY_OF_WEEK,
     CONF_DEBUG,
@@ -40,18 +38,20 @@ from .const import (
     FREQ_HOURLY,
     FREQ_WEEKLY,
     HISTORY_FILE,
+    ISSUE_QUARANTINED_PREFIX,
+    MOBILE_ACTION_EVENT,
     RUN_STATE_FILE,
+    SEEN_STATE_FILE,
+    SKIPPED_STATE_FILE,
     SNOOZE_STATE_FILE,
 )
-from .backup import BackupMixin
-from .classify import ClassifyMixin
-from .classify import _HA_SYSTEM_UPDATE_ENTITIES  # noqa: F401  (re-exported for tests)
 from .history import HistoryMixin
 from .notifications import NotificationsMixin
+from .planning import _HA_SYSTEM_UPDATE_ENTITIES  # noqa: F401  (re-exported for tests)
 from .policies import PoliciesMixin
 from .runner import RunnerMixin
-from .verify import VerifyMixin
 from .storage import JsonStore
+from .verify import VerifyMixin
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -117,6 +117,9 @@ class AutoUpdaterCoordinator(
         self.last_run_count: int = 0
         self.last_run_failed: int = 0
         self.last_run_status: str = "Never run"
+        # Why the last run was held back, as data. The status string alone
+        # could only say "Skipped (Blocked)"; the reasons lived in the log.
+        self.last_run_blockers: list[dict] = []
         self.last_run_duration: int = 0   # seconds
         self.next_run: datetime | None = None
         self.history: list[dict] = []
@@ -231,7 +234,10 @@ class AutoUpdaterCoordinator(
             task.cancel()
             try:
                 await task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001, S110
+                # We asked for the cancellation, and we are unloading: whatever
+                # the run was in the middle of, there is nothing left to do
+                # about it and nothing useful to log.
                 pass
         self._run_task = None
 
@@ -306,7 +312,7 @@ class AutoUpdaterCoordinator(
     async def _async_fire(self, _now: datetime) -> None:
         try:
             await self.async_run_updates()
-        except Exception:  # noqa: BLE001
+        except Exception:
             _LOGGER.exception("Auto Updater: scheduled run failed unexpectedly.")
         finally:
             # The timer is one-shot: without this, a failed run ends the schedule.
@@ -316,15 +322,26 @@ class AutoUpdaterCoordinator(
     # Shared update filter & safety guards
     # ------------------------------------------------------------------
 
-    def _check_disk_space(self, min_gb: float) -> tuple[bool, float]:
-        """Check available disk space in config dir. Return (is_ok, free_gb)."""
+    def _check_disk_space(self, min_gb: float) -> tuple[bool, float | None]:
+        """Free space in the config dir. Returns (is_ok, free_gb).
+
+        A failed measurement returns ``(True, None)``: it fails **open**. On an
+        unattended install, blocking every update because the free-space probe
+        broke would stop updates silently and indefinitely, which is a worse
+        outcome than installing without the guard. ``None`` says the number is
+        unknown rather than inventing a reassuring one — 1.x returned 999.0
+        here, which read downstream as "plenty of room".
+        """
         try:
-            total, used, free = shutil.disk_usage(self.hass.config.config_dir)
+            free = shutil.disk_usage(self.hass.config.config_dir).free
             free_gb = round(free / (1024 ** 3), 2)
             return free_gb >= min_gb, free_gb
         except Exception as exc:  # noqa: BLE001
-            _LOGGER.warning("Auto Updater: disk space check error — %s", exc)
-            return True, 999.0
+            _LOGGER.warning(
+                "Auto Updater: could not measure free disk space (%s) — "
+                "continuing without the minimum-space guard.", exc
+            )
+            return True, None
 
     # ------------------------------------------------------------------
     # Repairs issues

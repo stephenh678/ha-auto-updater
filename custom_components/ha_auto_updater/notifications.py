@@ -12,14 +12,14 @@ from .const import (
     ACTION_SKIP_RUN,
     ACTION_SNOOZE,
     CONF_ACTIONABLE_NOTIFICATIONS,
-    DEFAULT_ACTIONABLE_NOTIFICATIONS,
-    PRE_UPDATE_NOTIFICATION_TAG,
     CONF_NOTIFY_SERVICE,
     CONF_WEEKLY_DIGEST,
+    DEFAULT_ACTIONABLE_NOTIFICATIONS,
     DEFAULT_NOTIFY_SERVICE,
     DEFAULT_SNOOZE_DAYS,
     DEFAULT_WEEKLY_DIGEST,
     FAILURE_ESCALATION_THRESHOLD,
+    PRE_UPDATE_NOTIFICATION_TAG,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -32,7 +32,7 @@ class NotificationsMixin:
         rows = "\n".join(self._format_updated_row(u) for u in updated_items)
         async_create(
             self.hass,
-            "**Successfully updated ({}):**\n{}".format(len(updated_items), rows),
+            f"**Successfully updated ({len(updated_items)}):**\n{rows}",
             title="Auto Updater — Updates installed",
             notification_id="ha_auto_updater_success",
         )
@@ -43,7 +43,7 @@ class NotificationsMixin:
         base = "- {} ({} → {})".format(u["title"], u["from"], u["to"])
         url = u.get("release_url")
         if url:
-            base += " — [release notes]({})".format(url)
+            base += f" — [release notes]({url})"
         return base
 
     def _send_failure_notification(
@@ -51,7 +51,7 @@ class NotificationsMixin:
     ) -> None:
         escalated = escalated or []
         rows = "\n".join(self._format_failed_row(f, escalated) for f in failed_items)
-        message = "**Failed to update ({}):**\n{}".format(len(failed_items), rows)
+        message = f"**Failed to update ({len(failed_items)}):**\n{rows}"
         if not any(f.get("error") for f in failed_items):
             message += "\n\nCheck logs for details."
         if escalated:
@@ -74,7 +74,7 @@ class NotificationsMixin:
         row = "- {}".format(f["title"])
         old, new = f.get("from"), f.get("to")
         if old and new and "?" not in (old, new):
-            row += " ({} → {})".format(old, new)
+            row += f" ({old} → {new})"
         if f.get("error"):
             row += " — {}".format(f["error"])
         if f["title"] in escalated:
@@ -102,7 +102,7 @@ class NotificationsMixin:
         )
 
     def _send_pre_update_notification(self, titles: list[str], delay_minutes: int) -> None:
-        rows = "\n".join("- {}".format(t) for t in titles)
+        rows = "\n".join(f"- {t}" for t in titles)
         async_create(
             self.hass,
             "The following updates will install in **{} minute{}**:\n{}".format(
@@ -118,7 +118,7 @@ class NotificationsMixin:
         async_create(
             self.hass,
             message,
-            title="Auto Updater — {}".format(title),
+            title=f"Auto Updater — {title}",
             notification_id=notification_id,
         )
 
@@ -156,8 +156,8 @@ class NotificationsMixin:
                 sum(e.get("duration_seconds", 0) for e in recent) // run_count
                 if run_count else 0
             )
-            rows_updated = "\n".join("- {}".format(u) for u in all_updated) if all_updated else ""
-            rows_failed = "\n".join("- {}".format(f) for f in all_failed) if all_failed else ""
+            rows_updated = "\n".join(f"- {u}" for u in all_updated) if all_updated else ""
+            rows_failed = "\n".join(f"- {f}" for f in all_failed) if all_failed else ""
             message = (
                 "**Runs this week:** {runs}  |  **Updated:** {updated}  |  **Failed:** {failed}"
                 "  |  **Avg duration:** {avg}s"
@@ -185,7 +185,7 @@ class NotificationsMixin:
 
     def _send_push_notification(self, title: str, message: str, data: dict | None = None) -> None:
         """Forward a notification to a user-configured notify service (e.g. mobile app)."""
-        payload: dict = {"title": "Auto Updater — {}".format(title), "message": message}
+        payload: dict = {"title": f"Auto Updater — {title}", "message": message}
         if data:
             payload["data"] = data
         self._call_notify_service(payload)
@@ -220,7 +220,7 @@ class NotificationsMixin:
                     {"action": f"{ACTION_PREFIX}_{ACTION_SKIP_RUN}_{token}", "title": "Skip this run"},
                     {
                         "action": f"{ACTION_PREFIX}_{ACTION_SNOOZE}_{token}",
-                        "title": "Snooze {} days".format(DEFAULT_SNOOZE_DAYS),
+                        "title": f"Snooze {DEFAULT_SNOOZE_DAYS} days",
                     },
                 ],
             },
@@ -262,7 +262,7 @@ class NotificationsMixin:
 
         items = report["would_install"]
         if items:
-            lines.append("**Would install ({}):**".format(len(items)))
+            lines.append(f"**Would install ({len(items)}):**")
             for w in items:
                 notes = []
                 if w["follow_up_pass"]:
